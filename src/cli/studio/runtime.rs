@@ -1,7 +1,18 @@
 use super::*;
+#[cfg(windows)]
 use sha2::{Digest, Sha256};
+#[cfg(windows)]
 use std::io::{Read, Seek, SeekFrom};
 
+// GGUF requires no interpreter. An optional local environment can supply OpenVINO.
+#[cfg(target_os = "macos")]
+pub fn python(home: &Path) -> Result<PathBuf> {
+    Ok(std::env::var_os("NEXUS_PYTHON")
+        .map(PathBuf::from)
+        .unwrap_or_else(|| home.join("runtime/bin/python3")))
+}
+
+#[cfg(windows)]
 /// Package layout: signed-off CLI bytes, runtime ZIP, u64 length, SHA256, magic.
 /// Each distinct payload gets its own directory. Concurrent extractions use atomic rename.
 pub fn python(home: &Path) -> Result<PathBuf> {

@@ -1,6 +1,6 @@
 //! Nexus CLI tool - command-line interface for model inference.
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod studio;
 
 use anyhow::{Context, Result};
@@ -209,9 +209,10 @@ async fn main() -> Result<()> {
         unsafe {
             windows_sys::Win32::System::Console::AttachConsole(u32::MAX);
         }
-        if studio::matches() {
-            return studio::start().await;
-        }
+    }
+    #[cfg(any(windows, target_os = "macos"))]
+    if studio::matches() {
+        return studio::start().await;
     }
     // Restore the Unix pipe convention for the CLI: `nexus info | head`
     // should end quietly at the reader's close instead of panicking on

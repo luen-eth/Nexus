@@ -117,7 +117,7 @@ impl App {
         Self {
             db,
             tab: 0,
-            chip: 2,
+            chip: if cfg!(target_os = "macos") { 0 } else { 2 },
             dark: false,
             tx,
             rx,
@@ -180,27 +180,44 @@ impl App {
     fn hardware(&mut self, ui: &mut Ui) {
         let hist = self.samples.lock().unwrap().clone();
         let s = hist.last().copied().unwrap_or_default();
-        let data = [
-            (
-                "CPU",
-                Some(s.cpu),
-                format!("{} / {} RAM", gb(s.ram), gb(s.total)),
-            ),
-            (
-                "GPU",
-                s.gpu,
-                s.vram
-                    .map(|b| format!("{} VRAM", gb(b)))
-                    .unwrap_or("VRAM unavailable".into()),
-            ),
-            (
-                "NPU",
-                s.npu,
-                s.shared
-                    .map(|b| format!("{} shared", gb(b)))
-                    .unwrap_or("Memory unavailable".into()),
-            ),
-        ];
+        let mac = cfg!(target_os = "macos");
+        let data = if mac {
+            [
+                ("CPU", Some(s.cpu), std::env::consts::ARCH.into()),
+                (
+                    "RAM",
+                    Some(100. * s.ram as f32 / s.total.max(1) as f32),
+                    format!("{} / {}", gb(s.ram), gb(s.total)),
+                ),
+                (
+                    "Nexus",
+                    Some(100. * s.process as f32 / s.total.max(1) as f32),
+                    format!("{} process memory", gb(s.process)),
+                ),
+            ]
+        } else {
+            [
+                (
+                    "CPU",
+                    Some(s.cpu),
+                    format!("{} / {} RAM", gb(s.ram), gb(s.total)),
+                ),
+                (
+                    "GPU",
+                    s.gpu,
+                    s.vram
+                        .map(|b| format!("{} VRAM", gb(b)))
+                        .unwrap_or("VRAM unavailable".into()),
+                ),
+                (
+                    "NPU",
+                    s.npu,
+                    s.shared
+                        .map(|b| format!("{} shared", gb(b)))
+                        .unwrap_or("Memory unavailable".into()),
+                ),
+            ]
+        };
         ui.columns(3, |columns| {
             for (i, col) in columns.iter_mut().enumerate() {
                 let selected = self.chip == i;
@@ -273,9 +290,11 @@ impl App {
             ui.horizontal(|ui| {
                 title(ui, &name);
                 right(ui, |ui| {
-                    for (i, id) in [(5, "Shared"), (4, "VRAM"), (3, "RAM")] {
-                        if ui.selectable_label(self.chip == i, id).clicked() {
-                            self.chip = i
+                    if !mac {
+                        for (i, id) in [(5, "Shared"), (4, "VRAM"), (3, "RAM")] {
+                            if ui.selectable_label(self.chip == i, id).clicked() {
+                                self.chip = i
+                            }
                         }
                     }
                     label(
@@ -309,6 +328,8 @@ impl App {
             for (i, x) in hist.iter().enumerate() {
                 let val = match self.chip {
                     0 => Some(x.cpu),
+                    1 if mac => Some(100. * x.ram as f32 / x.total.max(1) as f32),
+                    2 if mac => Some(100. * x.process as f32 / x.total.max(1) as f32),
                     1 => x.gpu,
                     2 => x.npu,
                     _ => match self.chip {
@@ -1038,7 +1059,7 @@ impl App {
  if self.custom{
  for (name,key) in [("Certificate PEM",&mut self.config.cert),("Private key PEM",&mut self.config.key)]{ui.horizontal_wrapped(|ui|{if ui.button(name).clicked(){*key=rfd::FileDialog::new().pick_file()}if let Some(p)=key{label(ui,p.display().to_string())}});}
  }else{label(ui,"An automatic certificate will be created for this address. Share only certificate.pem.");
- if ui.button("Open certificate directory").clicked(){let _=std::process::Command::new("explorer.exe").arg(self.db.home.join("tls")).spawn();}}
+ if ui.button("Open certificate directory").clicked(){let _=std::process::Command::new(if cfg!(target_os="macos"){"/usr/bin/open"}else{"explorer.exe"}).arg(self.db.home.join("tls")).spawn();}}
  }
  });
             if self.lan {
@@ -1198,9 +1219,13 @@ impl eframe::App for App {
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.label(
-                        Text::new(format!("v{}  /  x64", env!("CARGO_PKG_VERSION")))
-                            .size(11.)
-                            .color(SOFT),
+                        Text::new(format!(
+                            "v{}  /  {}",
+                            env!("CARGO_PKG_VERSION"),
+                            std::env::consts::ARCH
+                        ))
+                        .size(11.)
+                        .color(SOFT),
                     );
                     if ui
                         .add(

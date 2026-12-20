@@ -4,6 +4,12 @@ use reqwest::blocking::Client;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
+#[cfg(target_os = "macos")]
+pub const CATALOG: [(&str, &str); 1] = [(
+    "bartowski/SmolLM2-135M-Instruct-GGUF",
+    "Chat  /  GGUF  /  Try Q8_0 on CPU",
+)];
+#[cfg(windows)]
 pub const CATALOG: [(&str, &str); 7] = [
     ("OpenVINO/LFM2.5-1.2B-Instruct-int4-gq-ov", "Chat  /  INT4"),
     ("OpenVINO/bge-base-en-v1.5-int8-ov", "Embeddings  /  INT8"),
@@ -277,8 +283,9 @@ fn hub_download() -> Result<()> {
         .any(|s| s == "webml/yolov8n"));
     for (repo, _) in CATALOG {
         let pkg = inspect(repo)?;
-        if repo == "webml/yolov8n" {
-            assert_eq!(inspect(&format!("{repo}@{}", pkg.rev))?.rev, pkg.rev);
+        assert_eq!(inspect(&format!("{repo}@{}", pkg.rev))?.rev, pkg.rev);
+        if repo.ends_with("GGUF") {
+            ensure!(pkg.options.iter().any(|name| name.ends_with("Q8_0.gguf")));
         }
         if repo == "webml/yolov8n" {
             let f = pkg

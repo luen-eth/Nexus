@@ -14,6 +14,9 @@ pub struct Spec {
     pub backend: String,
     pub idle: u64,
 }
+#[cfg(target_os = "macos")]
+pub const MODES: [&str; 2] = ["Auto", "CPU"];
+#[cfg(windows)]
 pub const MODES: [&str; 5] = ["Auto", "CPU", "CUDA", "NPU", "Hybrid"];
 pub const TASKS: [Task; 8] = [
     Task::Chat,
@@ -248,10 +251,20 @@ impl Manager {
     pub fn probe(&self) -> Value {
         let mut d = self.devices.lock().unwrap();
         if d.is_null() {
-            *d = self
-                .rt
-                .probe()
-                .unwrap_or_else(|e| json!({"error":e.to_string()}));
+            #[cfg(target_os = "macos")]
+            {
+                let mut host = System::new();
+                host.refresh_cpu_all();
+                host.refresh_memory();
+                *d = json!({"CPU":{"name":host.cpus().first().map(|c|c.brand()).unwrap_or("CPU"),"architecture":std::env::consts::ARCH, "memory_bytes":host.total_memory()}});
+            }
+            #[cfg(windows)]
+            {
+                *d = self
+                    .rt
+                    .probe()
+                    .unwrap_or_else(|e| json!({"error":e.to_string()}));
+            }
         }
         d.clone()
     }
@@ -302,6 +315,11 @@ impl Manager {
         sys.refresh_memory();
         let free = sys.available_memory();
         let mode = s.backend.to_ascii_uppercase();
+        #[cfg(target_os = "macos")]
+        ensure!(
+            matches!(mode.as_str(), "AUTO" | "CPU" | "CPU-SIMD"),
+            "This macOS build supports CPU inference only"
+        );
         if s.gguf() {
             let b = match mode.as_str() {
                 "CUDA" if cfg!(feature = "cuda") => BackendType::Cuda,
@@ -328,6 +346,8 @@ impl Manager {
                 .into(),
             ));
         }
+        #[cfg(target_os = "macos")]
+        ensure!(runtime::python(&self.home)?.is_file(),"This export requires a local OpenVINO interpreter. Set NEXUS_PYTHON or choose a supported GGUF model.");
         let weights = if s.path.is_dir() {
             fs::read_dir(&s.path)?
                 .flatten()

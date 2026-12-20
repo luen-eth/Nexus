@@ -118,6 +118,18 @@ pub async fn serve(
                         addr.ip().to_string(),
                         "localhost".into(),
                     ])?;
+                    #[cfg(unix)]
+                    {
+                        use std::{io::Write, os::unix::fs::OpenOptionsExt};
+                        let mut file = fs::OpenOptions::new()
+                            .write(true)
+                            .create(true)
+                            .truncate(true)
+                            .mode(0o600)
+                            .open(&b)?;
+                        file.write_all(pair.key_pair.serialize_pem().as_bytes())?;
+                    }
+                    #[cfg(windows)]
                     fs::write(&b, pair.key_pair.serialize_pem())?;
                     fs::write(&a, pair.cert.pem())?;
                 }

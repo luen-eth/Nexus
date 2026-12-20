@@ -1,4 +1,4 @@
-//! Windows application entry points. All clients share one registry.
+//! Desktop application entry points. All clients share one registry.
 use anyhow::{bail, ensure, Context, Result};
 use clap::Parser;
 use manager::{Manager, Slot, Spec, MODES};
@@ -24,7 +24,7 @@ mod ui;
     name = "nexus",
     version,
     about = "Nexus Desktop and local model server",
-    after_help = "Actions include desktop, probe, register, infer, run and serve. See docs/windows.md for examples."
+    after_help = "Actions include desktop, probe, register, infer, run and serve. See the platform guides in docs for examples."
 )]
 struct Options {
     #[arg(default_value = "desktop")]
