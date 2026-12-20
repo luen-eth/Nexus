@@ -148,9 +148,30 @@ fn piped_cli_output_never_panics_on_epipe() {
     assert_ne!(code, 101, "the CLI must not panic on EPIPE");
 }
 
+#[cfg(target_os = "macos")]
+#[test]
+fn macos_run_metal_routes_to_studio() {
+    for args in [vec!["--backend", "Metal"], vec!["--backend=metal"]] {
+        let output = Command::new(env!("CARGO_BIN_EXE_nexus"))
+            .arg("run")
+            .args(args)
+            .arg("--help")
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        assert!(String::from_utf8_lossy(&output.stdout).contains("--idle"));
+    }
+}
+
 #[test]
 fn cli_rejects_unavailable_and_unknown_backends() {
-    for backend in ["metal", "vulkan", "webgpu", "typo"] {
+    for backend in [
+        #[cfg(not(target_os = "macos"))]
+        "metal",
+        "vulkan",
+        "webgpu",
+        "typo",
+    ] {
         let output = Command::new(env!("CARGO_BIN_EXE_nexus"))
             .args(["run", "--model", "unused.gguf", "--backend", backend])
             .output()
