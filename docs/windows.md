@@ -1,8 +1,16 @@
 # Nexus for Windows
 
-[Download the Windows x64 beta](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.2) · [Hardware results](windows-validation.md) · [Rust NPU library](https://github.com/luen-eth/nexus-npu)
+[Download the Windows x64 beta](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.14) · [Hardware results](windows-validation.md) · [Rust NPU library](https://github.com/luen-eth/nexus-npu)
 
-![Nexus on Windows with two NPU models and one CUDA model](assets/windows-dashboard.png)
+![Nexus beta.14 dashboard with example NPU and CUDA activity](assets/windows-dashboard.png)
+
+*The dashboard preview uses simulated readings. See [hardware results](windows-validation.md) for measurements.*
+
+## Updates
+
+Open **Updates** to check GitHub manually or enable daily checks. Save any work before starting an update. Nexus verifies the download, applies the update and restarts automatically.
+
+The startup check for NPU drivers runs independently. Select **View updates** on the notification to compare the versions, then **Open optional updates** to review the driver in Windows Settings. Windows handles driver installation. You can also run **Check driver** manually.
 
 ## Start here
 
@@ -138,7 +146,7 @@ The installer expects an unmodified Cargo executable and a runtime ZIP including
 To exercise the installer on a clean disposable Windows account, run the following command with a trusted local build. This installs twice into an isolated path, checks the registered model, probes devices, uninstalls and verifies user data retention.
 
 ```powershell
-py -3.12 packaging/windows/check_setup.py dist/Nexus-0.3.0-beta.2-Windows-x64-WebSetup.exe C:\fixtures\SmolLM2.gguf
+py -3.12 packaging/windows/check_setup.py dist/Nexus-0.3.0-beta.14-Windows-x64-WebSetup.exe C:\fixtures\SmolLM2.gguf
 ```
 
 ## Voice chat

@@ -1,22 +1,46 @@
-![Nexus: a Rust GGUF runtime with CPU and NVIDIA CUDA execution](docs/assets/nexus-hero.svg)
+![Nexus — Local AI for Windows, macOS and Linux](docs/assets/nexus-hero.svg)
 
 # Nexus
 
-Nexus runs local AI models on Windows, macOS and Linux. The Windows desktop combines a Rust and egui interface, CPU and CUDA inference for supported GGUF models, and [nexus-npu](https://github.com/luen-eth/nexus-npu) for Intel AI Boost and OpenVINO models.
+Run AI models on your own computer. Chat with a model, transcribe speech, generate images or connect your tools to a local server.
 
-On Apple Silicon, [build Nexus.app](docs/macos.md) for the shared desktop and local server. Auto selects Metal for compatible GGUF models and falls back to CPU if GPU loading fails. CPU mode uses Apple Accelerate.
+**[Download Windows x64 · v0.3.0-beta.14](https://github.com/luen-eth/Nexus/releases/download/v0.3.0-beta.14/Nexus-0.3.0-beta.14-Windows-x64-WebSetup.zip)** · [Release notes](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.14) · [Build for Apple Silicon](docs/macos.md) · [Linux desktop](docs/linux-desktop.md)
 
-**[Download the Windows x64 and macOS arm64 installers](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.2)** · [Windows guide](docs/windows.md) · [Hardware results](docs/windows-validation.md)
+![Nexus Chat in dark mode with saved conversations, a formatted Gemma response and controls for thinking and image attachments](docs/assets/windows-chat.png)
 
-Open `nexus.exe` to browse models, import local files, run chat or manage a multi-model server. The Windows setup wizard installs a private runtime alongside the application. On macOS, open the disk image and run Install Nexus.pkg. Model weights are separate. The server supports OpenAI and Ollama client subsets, API roles, Docker Desktop access and optional HTTPS on a private network.
+*Windows beta.14 previews use sample conversations and simulated device readings. See [hardware results](docs/windows-validation.md) for measured performance.*
 
-![Windows dashboard](docs/assets/windows-dashboard.png)
+## Get started on Windows
 
-The original GGUF runtime includes a native Linux desktop manager, CLI, HTTP server and safetensors converter. It defaults to CPU with runtime-selected AVX2/FMA projections or the portable scalar path. NVIDIA CUDA is an explicit option with device-resident F32 weights and reusable transfer workspaces. The sections below describe those tools.
+1. Extract the ZIP and run the setup wizard. It downloads the runtime components for your hardware. Model weights are separate.
+2. Open **Models → Discover**. Choose **GPU / GGUF** or **NPU / OpenVINO + ONNX**, review the model license and download a package from the catalog.
+3. Open **Chat** and select your model. Previous conversations stay in the sidebar when you start a new chat.
+
+See the [Windows guide](docs/windows.md) for hardware requirements, voice setup and [local MCP configuration](docs/windows.md#local-mcp-server).
+
+## Desktop tour
+
+| Monitor hardware | Find a model |
+| --- | --- |
+| [![CPU, GPU and NPU usage with a 60-second NPU graph and active models](docs/assets/windows-dashboard.png)](docs/assets/windows-dashboard.png) | [![Model catalog with hardware filters and download options](docs/assets/windows-models.png)](docs/assets/windows-models.png) |
+| Select a processor to inspect its history and see which models are running. | Browse the catalog by device and task. Review downloaded files and saved profiles separately. |
+| **Talk to a model** | **Follow an update** |
+| [![Voice chat with Whisper, Qwen and language recommendations](docs/assets/windows-audio.png)](docs/assets/windows-audio.png) | [![Example of the Windows update progress screen in dark mode](docs/assets/windows-update.png)](docs/assets/windows-update.png) |
+| Choose a language, speech recognizer and reply model. Speak into the microphone or open a WAV file. | Track the download and installation before Nexus restarts. The preview uses example versions. |
+
+**Updates** also checks for newer NPU drivers through Windows Update. When Nexus confirms a newer version at startup, a notification links to the driver details. You can disable this check separately from application updates.
+
+## Platforms
+
+| Platform | Runtime and setup |
+| --- | --- |
+| [Windows x64](docs/windows.md) | The Rust and egui desktop uses llama.cpp for GGUF models on CPU or NVIDIA CUDA and [nexus-npu](https://github.com/luen-eth/nexus-npu) for Intel AI Boost and OpenVINO. |
+| [macOS on Apple Silicon](docs/macos.md) | Build Nexus.app from source. Auto selects Metal for compatible GGUF models and falls back to CPU if GPU loading fails. CPU mode uses Apple Accelerate. |
+| [Linux](docs/linux-desktop.md) | Install the Qt desktop or build the Rust tools below. The GGUF runtime defaults to CPU and supports optional NVIDIA CUDA. |
 
 **Status:** working prototype · **Rust:** 1.88+ · **License:** Apache-2.0
 
-[Quick start](#quick-start) · [Desktop](#desktop) · [Architecture](#architecture) · [Capabilities](#capabilities) · [HTTP API](#http-api) · [Benchmarks](#benchmarks) · [Development](#development)
+[Quick start](#quick-start) · [Linux desktop](#linux-desktop) · [Architecture](#architecture) · [Capabilities](#capabilities) · [HTTP API](#http-api) · [Benchmarks](#benchmarks) · [Development](#development)
 
 For the Linux desktop launcher, Arch Linux installation and packages, see [Linux desktop](docs/linux-desktop.md). Recorded test configurations and measurements live in [validation notes](docs/validation.md).
 
@@ -90,13 +114,13 @@ CUDA loads the NVIDIA driver dynamically and uses the checked-in PTX. The kernel
 
 Explicit CUDA selection returns an error if the device or kernel fails. It never silently switches to CPU.
 
-## Desktop
+## Linux desktop
 
 Nexus Desktop is a native Qt workspace for Linux with Chat, Models and Server pages. Stream replies from a loaded model, inspect output tokens and timing, find public GGUF files on Hugging Face, and download them into your local library. Server settings manage a native process or connect to an existing local server, including Docker.
 
 ![Nexus Desktop 0.2.0 in its initial disconnected Chat view](docs/assets/nexus-desktop.png)
 
-The interface is in English. The screenshot shows the actual application's initial state; no model is running. Arch Linux packages and a GUI-only Debian package are described in [Linux desktop installation](docs/linux-desktop.md). The desktop app includes streaming chat, per-answer token and timing details, public Hugging Face GGUF search and downloads, a local model library, and server management.
+The interface is in English. The screenshot shows the initial state before loading a model. Arch Linux packages and a GUI-only Debian package are described in [Linux desktop installation](docs/linux-desktop.md). The desktop app includes streaming chat, per-answer token and timing details, public Hugging Face GGUF search and downloads, a local model library, and server management.
 
 To run the server in a Linux container with NVIDIA GPU access and connect the host desktop app, see [Docker setup](docs/docker.md).
 
