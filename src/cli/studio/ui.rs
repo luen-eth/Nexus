@@ -67,6 +67,235 @@ fn percent(v: Option<f32>) -> String {
     v.map(|f| format!("{f:.0}%"))
         .unwrap_or_else(|| "N/A".into())
 }
+fn history_index(len: usize, fraction: f32) -> Option<usize> {
+    // The live edge is always on the right, even during the first minute.
+    let age = ((1. - fraction.clamp(0., 1.)) * 59.).round() as usize;
+    len.checked_sub(age + 1)
+}
+fn memory_text(used: u64, capacity: Option<u64>) -> String {
+    match capacity.filter(|&total| total > 0) {
+        Some(total) => format!(
+            "{:.1}%   {} / {}",
+            100. * used as f64 / total as f64,
+            gb(used),
+            gb(total)
+        ),
+        None => gb(used),
+    }
+}
+fn draw_history(ui: &mut Ui, hist: &[Sample], chip: usize, capacity: Option<u64>, scale: u64) {
+    let mac = cfg!(target_os = "macos");
+    let (rect, response) =
+        ui.allocate_exact_size(Vec2::new(ui.available_width(), 112.), eg::Sense::hover());
+    let painter = ui.painter();
+    let rect = rect.shrink(2.);
+    let selected = response
+        .on_hover_cursor(eg::CursorIcon::Crosshair)
+        .hover_pos()
+        .and_then(|pos| history_index(hist.len(), (pos.x - rect.left()) / rect.width().max(1.)));
+    let mut hover = None;
+    for i in 0..=4 {
+        let y = rect.top() + rect.height() * i as f32 / 4.;
+        painter.hline(
+            rect.x_range(),
+            y,
+            Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
+        );
+    }
+    let color = if ui.visuals().dark_mode {
+        C::from_rgb(158, 147, 255)
+    } else {
+        ACC
+    };
+    let mut prev: Option<eg::Pos2> = None;
+    let mut any = false;
+    for (i, x) in hist.iter().enumerate() {
+        let val = match chip {
+            0 => Some(x.cpu),
+            1 if mac => Some(100. * x.ram as f32 / x.total.max(1) as f32),
+            2 if mac => Some(100. * x.process as f32 / x.total.max(1) as f32),
+            1 => x.gpu,
+            2 => x.npu,
+            _ => match chip {
+                3 => Some(x.ram),
+                4 => x.vram,
+                _ => x.shared,
+            }
+            .map(|b| {
+                let total = match chip {
+                    3 => x.total,
+                    4 if capacity.is_some() => x.vram_total.unwrap_or(scale),
+                    _ => scale,
+                };
+                100. * b as f32 / total.max(1) as f32
+            }),
+        };
+        if let Some(pct) = val {
+            any = true;
+            let p = eg::pos2(
+                rect.right() - rect.width() * (hist.len() - 1 - i) as f32 / 59.,
+                rect.bottom() - rect.height() * pct.clamp(0., 100.) / 100.,
+            );
+            if selected == Some(i) {
+                let value = match chip {
+                    1 if mac => memory_text(x.ram, Some(x.total)),
+                    2 if mac => memory_text(x.process, Some(x.total)),
+                    3 => memory_text(x.ram, Some(x.total)),
+                    4 => memory_text(x.vram.unwrap(), x.vram_total),
+                    5 => memory_text(x.shared.unwrap(), None),
+                    _ => format!("{pct:.1}%"),
+                };
+                let age = hist.len() - 1 - i;
+                let time = if age == 0 {
+                    "Now".into()
+                } else {
+                    format!("{age}s ago")
+                };
+                hover = Some((p, format!("{time}    {value}")));
+            }
+            if let Some(q) = prev {
+                painter.add(eg::Shape::convex_polygon(
+                    vec![
+                        q,
+                        p,
+                        eg::pos2(p.x, rect.bottom()),
+                        eg::pos2(q.x, rect.bottom()),
+                    ],
+                    color.gamma_multiply(0.12),
+                    Stroke::NONE,
+                ));
+                painter.line_segment([q, p], Stroke::new(2.2_f32, color));
+            }
+            prev = Some(p);
+        } else {
+            prev = None;
+        }
+    }
+    if let Some(p) = prev {
+        painter.circle_filled(p, 3., color);
+    } else if !any {
+        painter.text(
+            rect.center(),
+            eg::Align2::CENTER_CENTER,
+            "Counter unavailable",
+            eg::FontId::proportional(14.),
+            ui.visuals().text_color(),
+        );
+    }
+    if let Some((p, text)) = hover {
+        painter.vline(p.x, rect.y_range(), Stroke::new(1.0_f32, color));
+        painter.circle_filled(p, 5., color);
+        painter.circle_filled(p, 2.5, C::WHITE);
+        let galley = painter.layout_no_wrap(text, eg::FontId::proportional(14.), C::WHITE);
+        let size = galley.size() + eg::vec2(20., 12.);
+        let x = if p.x + size.x + 10. <= rect.right() {
+            p.x + 10.
+        } else {
+            p.x - size.x - 10.
+        };
+        let y = if p.y < rect.center().y {
+            rect.bottom() - size.y - 4.
+        } else {
+            rect.top() + 4.
+        };
+        let box_rect = eg::Rect::from_min_size(eg::pos2(x.max(rect.left()), y), size);
+        painter.rect_filled(box_rect, 7., NAV);
+        painter.galley(box_rect.min + eg::vec2(10., 6.), galley, C::WHITE);
+    }
+}
+
+#[cfg(test)]
+mod history_tests {
+    use super::*;
+    #[cfg(windows)]
+    #[test]
+    #[ignore = "Requires a Windows GPU with dedicated VRAM and active PDH counters"]
+    fn live_windows_memory_counters() {
+        let history = super::super::telemetry::monitor();
+        for _ in 0..50 {
+            std::thread::sleep(Duration::from_millis(100));
+            let samples = history.lock().unwrap();
+            if let Some(s) = samples
+                .last()
+                .filter(|s| s.vram.is_some() && s.vram_total.is_some())
+            {
+                assert!(s.total > 0 && s.ram <= s.total);
+                assert!(s.vram_total.unwrap() > 0);
+                println!(
+                    "RAM {}   VRAM {}",
+                    memory_text(s.ram, Some(s.total)),
+                    memory_text(s.vram.unwrap(), s.vram_total)
+                );
+                return;
+            }
+        }
+        panic!("No DXGI capacity matched a dedicated GPU usage counter");
+    }
+    #[test]
+    fn pointer_scrubs_memory_samples_in_egui() {
+        let gib = 1 << 30;
+        let history: Vec<_> = (0..60)
+            .map(|i| Sample {
+                ram: if i < 30 { 4 * gib } else { 6 * gib },
+                total: 16 * gib,
+                vram: Some(3 * gib),
+                vram_total: Some(8 * gib),
+                ..Default::default()
+            })
+            .collect();
+        let ctx = eg::Context::default();
+        let frame = |x, chip, total| {
+            let input = eg::RawInput {
+                screen_rect: Some(eg::Rect::from_min_size(
+                    eg::Pos2::ZERO,
+                    eg::vec2(610., 200.),
+                )),
+                events: vec![eg::Event::PointerMoved(eg::pos2(x, 50.))],
+                ..Default::default()
+            };
+            ctx.run(input, |ctx| {
+                eg::CentralPanel::default().show(ctx, |ui| {
+                    draw_history(ui, &history, chip, Some(total), total);
+                });
+            })
+            .shapes
+            .into_iter()
+            .filter_map(|item| {
+                if let eg::Shape::Text(text) = item.shape {
+                    Some(text.galley.text().to_owned())
+                } else {
+                    None
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(" ")
+        };
+        let _ = frame(10., 3, 16 * gib);
+        assert!(frame(10., 3, 16 * gib).contains("59s ago    25.0%"));
+        assert!(frame(600., 3, 16 * gib).contains("Now    37.5%"));
+        assert!(frame(210., 4, 8 * gib).contains("39s ago    37.5%   3.0 GB / 8.0 GB"));
+        assert!(frame(0., 4, 8 * gib).is_empty());
+    }
+    #[test]
+    fn hover_tracks_the_live_edge_and_skips_empty_history() {
+        assert_eq!(history_index(0, 1.), None);
+        assert_eq!(history_index(60, 0.), Some(0));
+        assert_eq!(history_index(60, 1.), Some(59));
+        assert_eq!(history_index(6, 0.), None);
+        assert_eq!(history_index(6, 1. - 5.2 / 59.), Some(0));
+        assert_eq!(history_index(6, 1. - 1.8 / 59.), Some(3));
+    }
+    #[test]
+    fn memory_percentage_requires_a_real_capacity() {
+        let gib = 1 << 30;
+        assert_eq!(
+            memory_text(3 * gib, Some(8 * gib)),
+            "37.5%   3.0 GB / 8.0 GB"
+        );
+        assert_eq!(memory_text(gib, Some(0)), "1.0 GB");
+        assert_eq!(memory_text(gib, None), "1.0 GB");
+    }
+}
 fn short(v: &str) -> String {
     v.chars().take(360).collect()
 }
@@ -269,15 +498,20 @@ impl App {
         });
         ui.add_space(8.);
         panel(ui, |ui| {
-            let memory = self.chip >= 3;
-            let scale = if self.chip == 3 {
-                s.total
-            } else {
+            let chip = self.chip;
+            let memory = chip >= 3;
+            let capacity = match chip {
+                3 => Some(s.total),
+                4 => s.vram_total,
+                _ => None,
+            }
+            .filter(|&v| v > 0);
+            let scale = capacity.unwrap_or_else(|| {
                 hist.iter()
-                    .filter_map(|x| if self.chip == 4 { x.vram } else { x.shared })
+                    .filter_map(|x| if chip == 4 { x.vram } else { x.shared })
                     .max()
                     .unwrap_or(0)
-            };
+            });
             let name = if memory {
                 ["System RAM", "Dedicated GPU memory", "NPU shared memory"][self.chip - 3]
                     .to_string()
@@ -302,77 +536,18 @@ impl App {
                     label(
                         ui,
                         if memory {
-                            format!("{} max", gb(scale))
+                            format!(
+                                "{} {}",
+                                gb(scale),
+                                if capacity.is_some() { "total" } else { "peak" }
+                            )
                         } else {
                             "60 seconds".into()
                         },
                     );
                 });
             });
-            let (rect, _) =
-                ui.allocate_exact_size(Vec2::new(ui.available_width(), 112.), eg::Sense::hover());
-            let painter = ui.painter();
-            let rect = rect.shrink(2.);
-            for i in 0..=4 {
-                let y = rect.top() + rect.height() * i as f32 / 4.;
-                painter.hline(
-                    rect.x_range(),
-                    y,
-                    Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
-                );
-            }
-            let color = if self.dark {
-                C::from_rgb(158, 147, 255)
-            } else {
-                ACC
-            };
-            let mut prev: Option<eg::Pos2> = None;
-            for (i, x) in hist.iter().enumerate() {
-                let val = match self.chip {
-                    0 => Some(x.cpu),
-                    1 if mac => Some(100. * x.ram as f32 / x.total.max(1) as f32),
-                    2 if mac => Some(100. * x.process as f32 / x.total.max(1) as f32),
-                    1 => x.gpu,
-                    2 => x.npu,
-                    _ => match self.chip {
-                        3 => Some(x.ram),
-                        4 => x.vram,
-                        _ => x.shared,
-                    }
-                    .map(|b| 100. * b as f32 / scale.max(1) as f32),
-                };
-                if let Some(pct) = val {
-                    let p = eg::pos2(
-                        rect.right() - rect.width() * (hist.len() - 1 - i) as f32 / 59.,
-                        rect.bottom() - rect.height() * pct.clamp(0., 100.) / 100.,
-                    );
-                    if let Some(q) = prev {
-                        painter.add(eg::Shape::convex_polygon(
-                            vec![
-                                q,
-                                p,
-                                eg::pos2(p.x, rect.bottom()),
-                                eg::pos2(q.x, rect.bottom()),
-                            ],
-                            color.gamma_multiply(0.12),
-                            Stroke::NONE,
-                        ));
-                        painter.line_segment([q, p], Stroke::new(2.2_f32, color));
-                    }
-                    prev = Some(p);
-                }
-            }
-            if let Some(p) = prev {
-                painter.circle_filled(p, 3., color);
-            } else {
-                painter.text(
-                    rect.center(),
-                    eg::Align2::CENTER_CENTER,
-                    "Counter unavailable",
-                    eg::FontId::proportional(14.),
-                    ui.visuals().text_color(),
-                );
-            }
+            draw_history(ui, &hist, chip, capacity, scale);
             ui.horizontal(|ui| {
                 label(ui, format!("Nexus process   {} RAM", gb(s.process)));
                 right(ui, |ui| label(ui, "Now"));

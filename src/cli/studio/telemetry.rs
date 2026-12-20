@@ -7,6 +7,7 @@ pub struct Sample {
     pub ram: u64,
     pub total: u64,
     pub vram: Option<u64>,
+    pub vram_total: Option<u64>,
     pub shared: Option<u64>,
     pub process: u64,
 }
@@ -15,12 +16,37 @@ mod windows_counters {
     use super::Sample;
     use std::collections::HashMap;
     use std::ptr::null_mut;
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
     use windows_sys::Win32::System::Performance::*;
     pub(super) struct Pdh {
         q: isize,
         eng: isize,
         vr: isize,
         sh: isize,
+        capacities: HashMap<String, u64>,
+    }
+    // PDH and DXGI identify the same adapter by its locally unique identifier.
+    fn capacities() -> HashMap<String, u64> {
+        let mut result = HashMap::new();
+        unsafe {
+            if let Ok(factory) = CreateDXGIFactory1::<IDXGIFactory1>() {
+                for index in 0.. {
+                    let Ok(adapter) = factory.EnumAdapters1(index) else {
+                        break;
+                    };
+                    if let Ok(desc) = adapter.GetDesc1() {
+                        let id = desc.AdapterLuid;
+                        if desc.DedicatedVideoMemory > 0 {
+                            result.insert(
+                                format!("luid_0x{:08x}_0x{:08x}", id.HighPart as u32, id.LowPart),
+                                desc.DedicatedVideoMemory as u64,
+                            );
+                        }
+                    }
+                }
+            }
+        }
+        result
     }
     impl Pdh {
         pub(super) fn open() -> Self {
@@ -29,6 +55,7 @@ mod windows_counters {
                 eng: 0,
                 vr: 0,
                 sh: 0,
+                capacities: capacities(),
             };
             unsafe {
                 if PdhOpenQueryW(std::ptr::null(), 0, &mut p.q) == 0 {
@@ -106,7 +133,16 @@ mod windows_counters {
                 let metric = if neural { &mut s.npu } else { &mut s.gpu };
                 *metric = Some(metric.unwrap_or(0.).max(value.min(100.) as f32));
             }
-            s.vram = Self::read(self.vr).into_iter().map(|x| x.1 as u64).max();
+            if let Some((id, used)) = Self::read(self.vr)
+                .into_iter()
+                .filter(|(id, _)| !npus.iter().any(|n| id.contains(n)))
+                .max_by_key(|(_, bytes)| *bytes as u64)
+            {
+                s.vram = Some(used as u64);
+                if let Some((luid, _)) = id.to_ascii_lowercase().split_once("_phys_") {
+                    s.vram_total = self.capacities.get(luid).copied();
+                }
+            }
             s.shared = Self::read(self.sh)
                 .into_iter()
                 .filter(|(id, _)| npus.iter().any(|n| id.contains(n)))
