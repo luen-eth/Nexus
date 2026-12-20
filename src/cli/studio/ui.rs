@@ -748,7 +748,7 @@ impl App {
                                 } else {
                                     if matches!(v.task, Task::Whisper | Task::Speech) {
                                         if !self.audio.running {
-                                            self.audio.id = v.id.clone();
+                                            self.audio.open_file(v.id.clone());
                                             self.audio.output.clear();
                                             self.tab = 4;
                                         }
@@ -1053,7 +1053,7 @@ impl App {
                                 if matches!(spec.task, Task::Whisper | Task::Speech)
                                     && !self.audio.running
                                 {
-                                    self.audio.id = spec.id.clone();
+                                    self.audio.open_file(spec.id.clone());
                                     self.audio.output.clear();
                                     self.tab = 4;
                                 }
@@ -1602,6 +1602,7 @@ impl eframe::App for App {
                 }
             }
         }
+        self.leave_audio();
         let bg = if self.dark {
             C::from_rgb(17, 20, 29)
         } else {

@@ -59,6 +59,7 @@ minijinja-contrib = { version = "3.0.5", features = ["pycompat"] }
 # Metal device probing is only available on Apple targets.
 [target.'cfg(target_os = "macos")'.dependencies]
 metal = { version = "0.29", optional = true }
+tempfile = "3.0"
 
 [dev-dependencies]
 tempfile = "3.0"
@@ -67,6 +68,8 @@ tempfile = "3.0"
 nexus-npu = { git="https://github.com/luen-eth/nexus-npu", tag="v0.1.2", features=["full"] }
 eframe = {version="0.31.1", default-features=false, features=["glow","default_fonts"]}
 rfd = "0.15"
+rodio = { version = "0.20.1", default-features = false, features = ["wav"] }
+hound = "3.5"
 base64 = "0.22"
 sysinfo = "0.35"
 rcgen = "0.13"
@@ -75,7 +78,7 @@ rustls = {version="0.23", default-features=false, features=["std","ring","tls12"
 tokio-stream = "0.1"
 subtle = "2"
 [target.'cfg(windows)'.dependencies]
-windows = {version="0.61.3", features=["Win32_Graphics_Dxgi"]}
+windows = {version="0.61.3", features=["Win32_Graphics_Dxgi","Win32_Media_Audio","Win32_Media_Speech","Win32_System_Com_StructuredStorage","Win32_System_WinRT","Media_Core","Media_SpeechSynthesis","Storage_Streams","Foundation_Collections"]}
 zip = {version="2.4",default-features=false,features=["deflate"]}
 windows-sys = {version="0.59",features=["Win32_Foundation","Win32_System_Performance","Win32_System_Console","Win32_System_Threading","Win32_Security_Cryptography","Win32_System_Memory","Win32_System_JobObjects","Win32_Security"]}
 

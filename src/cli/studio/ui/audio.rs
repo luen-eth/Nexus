@@ -1,3 +1,5 @@
+mod sound;
+mod voice;
 use super::*;
 
 const LANGUAGES: [(&str, &str, &str); 5] = [
@@ -30,6 +32,7 @@ const LANGUAGES: [(&str, &str, &str); 5] = [
 
 #[derive(Default)]
 pub(super) struct Audio {
+    voice: voice::Voice,
     pub id: String,
     language: usize,
     file: Option<PathBuf>,
@@ -85,6 +88,28 @@ fn request(file: &Path, lang: &str, english_only: bool) -> Result<Value> {
 }
 impl App {
     pub(super) fn audio_page(&mut self, ui: &mut Ui) {
+        ui.add_enabled_ui(!self.audio.running && !self.audio.voice.busy(), |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.selectable_value(&mut self.audio.voice.files, false, "Voice chat");
+                ui.selectable_value(&mut self.audio.voice.files, true, "Audio files");
+                ui.separator();
+                for (i, (name, _, _)) in LANGUAGES.iter().enumerate() {
+                    if ui
+                        .selectable_value(&mut self.audio.language, i, *name)
+                        .changed()
+                    {
+                        self.audio.output.clear();
+                        self.audio.voice.reset();
+                    }
+                }
+            });
+        });
+        let (_, lang, desc) = LANGUAGES[self.audio.language];
+        label(ui, desc);
+        if !self.audio.voice.files {
+            self.conversation(ui);
+            return;
+        }
         let models: Vec<_> = self
             .db
             .list()
@@ -103,13 +128,6 @@ impl App {
         panel(ui, |ui| {
             title(ui, "Audio studio");
             ui.add_enabled_ui(!self.audio.running,|ui|{
-                ui.horizontal_wrapped(|ui|{
-                    for (i,(name,_,_)) in LANGUAGES.iter().enumerate(){
-                        if ui.selectable_value(&mut self.audio.language,i,*name).changed(){self.audio.output.clear();}
-                    }
-                });
-                let (_,lang,desc)=LANGUAGES[self.audio.language];
-                label(ui,desc);
                 ui.separator();
                 if models.is_empty(){
                     label(ui,"Choose a model below, download it and save it to your library.");
@@ -270,4 +288,10 @@ fn audio_npu() -> Result<()> {
     assert!(out["text"].as_str().unwrap_or_default().contains("country"));
     slot.unload(true);
     Ok(())
+}
+impl Audio {
+    pub(super) fn open_file(&mut self, id: String) {
+        self.id = id;
+        self.voice.files = true;
+    }
 }

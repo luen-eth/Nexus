@@ -60,3 +60,7 @@ python3 packaging/macos/smoke.py /Applications/Nexus.app /path/to/model.gguf Met
 ```
 
 The smoke test creates a temporary library, starts the packaged server with separate ephemeral API keys, checks model readiness and a completion, and shuts the server down. It does not download a model.
+
+## Voice chat
+
+Voice chat needs a configured OpenVINO runtime for Whisper, a local chat model and a system voice for the selected language. On Apple Silicon, select a Metal-compatible GGUF chat model. Choose Audio, Voice chat and Start microphone. Allow microphone access when macOS prompts you. Choose Stop and send to submit the recording locally. After 60 seconds it submits automatically. Cancel or leave Audio to discard a recording.

@@ -24,7 +24,8 @@ def generate(stage, version, arch):
                 CFBundleName="Nexus", CFBundleIconFile="Nexus.icns",
                 CFBundlePackageType="APPL", CFBundleShortVersionString=short,
                 CFBundleVersion=build, LSMinimumSystemVersion=MINIMUM,
-                NSHighResolutionCapable=True)
+                NSHighResolutionCapable=True,
+                NSMicrophoneUsageDescription="Record speech for local voice conversations when you press the microphone button.")
     (app / "Info.plist").write_bytes(plistlib.dumps(info))
     # Keep updates in /Applications even if an older copy was moved elsewhere.
     component = dict(RootRelativeBundlePath="Nexus.app", BundleIsRelocatable=False,

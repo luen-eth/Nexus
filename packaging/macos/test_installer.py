@@ -15,6 +15,7 @@ class InstallerTest(unittest.TestCase):
                 stage = Path(tmp)
                 generate(stage, "0.3.0-beta.2", arch)
                 info = plistlib.loads((stage / "payload/Nexus.app/Contents/Info.plist").read_bytes())
+                self.assertTrue(info["NSMicrophoneUsageDescription"])
                 component, = plistlib.loads((stage / "components.plist").read_bytes())
                 self.assertFalse(component["BundleIsRelocatable"])
                 self.assertEqual(component["RootRelativeBundlePath"], "Nexus.app")

@@ -116,3 +116,9 @@ To exercise the installer on a clean disposable Windows account, run the followi
 ```powershell
 py -3.12 packaging/windows/check_setup.py dist/Nexus-0.3.0-beta.2-Windows-x64-Setup.exe C:\fixtures\SmolLM2.gguf
 ```
+
+## Voice chat
+
+Close Nexus and any Nexus MCP processes before upgrading. In Audio, choose Voice chat, a multilingual Whisper model, a language and a chat model. For Intel NPU, use OpenVINO Whisper base and Qwen2.5-1.5B-Instruct INT4 with NPU selected for each model. Check both device labels after the first reply. Windows reads the response using an installed system voice for the selected language.
+
+Allow desktop apps to use the microphone in Windows privacy settings. Select Start microphone, speak and choose Stop and send. Recording sends automatically after 60 seconds. Cancel or leave Audio to discard a recording. Select Text reply only to mute spoken replies.

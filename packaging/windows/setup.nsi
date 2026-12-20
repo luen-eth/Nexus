@@ -29,6 +29,8 @@ LangString LinkName ${LANG_ENGLISH} "Desktop shortcut"
 LangString LinkName ${LANG_TURKISH} "Masaüstü kısayolu"
 LangString WrongDir ${LANG_ENGLISH} "Select an empty directory or the existing Nexus installation."
 LangString WrongDir ${LANG_TURKISH} "Boş bir klasör veya mevcut Nexus kurulum klasörünü seçin."
+LangString BusyApp ${LANG_ENGLISH} "Close Nexus and its local server or MCP clients, then click Retry. No files have been changed."
+LangString BusyApp ${LANG_TURKISH} "Nexus uygulamasını, yerel sunucuyu ve Nexus kullanan MCP istemcilerini kapatıp Yeniden Dene seçeneğini seçin. Henüz hiçbir dosya değiştirilmedi."
 Function .onInit
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "Nexus requires Windows x64." /SD IDOK
@@ -42,6 +44,14 @@ Section "Nexus • CUDA + OpenVINO" Core
   MessageBox MB_ICONSTOP "$(WrongDir)" /SD IDOK
   Abort
 ready:
+  IfFileExists "$INSTDIR\nexus.exe" 0 install
+  System::Call 'kernel32::CreateFileW(w "$INSTDIR\nexus.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
+  ${If} $0 == -1
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(BusyApp)" /SD IDCANCEL IDRETRY ready
+    Abort
+  ${EndIf}
+  System::Call 'kernel32::CloseHandle(p r0)'
+install:
   SetOutPath "$INSTDIR"
   File /r "payload\*"
   WriteUninstaller "$INSTDIR\Uninstall.exe"
