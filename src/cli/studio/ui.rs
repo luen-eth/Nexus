@@ -14,6 +14,7 @@ mod audio;
 mod chat_header;
 mod chat_view;
 mod download;
+mod history;
 mod images;
 mod keys;
 const TABS: [&str; 6] = ["Dashboard", "Chat", "Models", "Server", "Audio", "Images"];
@@ -541,7 +542,7 @@ mod workspace_tests {
     use super::*;
     #[test]
     fn switch_restores_drafts_and_turns() {
-        let mut saved = Default::default();
+        let mut saved = History::default();
         let mut a = Conversation {
             input: "draft".into(),
             messages: vec![
@@ -549,15 +550,17 @@ mod workspace_tests {
                 ("assistant".into(), "two".into(), Some(42.)),
             ],
             endings: vec![Finish::Limit],
+            ..Default::default()
         };
-        a.swap(&mut saved, "a".into(), "b");
+        saved.switch(&mut a, "a", "b");
         assert!(a.input.is_empty() && a.messages.is_empty());
         a.input = "second".into();
-        a.swap(&mut saved, "b".into(), "a");
+        saved.switch(&mut a, "b", "a");
         assert_eq!(a.input, "draft");
         assert_eq!(a.messages[1].2, Some(42.));
         assert_eq!(a.endings, [Finish::Limit]);
-        assert_eq!(saved["b"].input, "second");
+        saved.switch(&mut a, "a", "b");
+        assert_eq!(a.input, "second");
     }
     #[test]
     fn response_outcomes() {
@@ -638,7 +641,7 @@ fn shift_enter_is_not_submit() {
     assert_eq!(events.len(), 1);
 }
 type Messages = Vec<(String, String, Option<f64>)>;
-#[derive(PartialEq, Debug, Clone, Copy)]
+#[derive(PartialEq, Debug, Clone, Copy, Serialize, Deserialize)]
 enum Finish {
     Complete,
     Limit,
@@ -656,25 +659,7 @@ fn finish(v: &Value, stopped: bool) -> Finish {
         Finish::Complete
     }
 }
-#[derive(Default)]
-struct Conversation {
-    messages: Messages,
-    input: String,
-    endings: Vec<Finish>,
-}
-impl Conversation {
-    fn swap(
-        &mut self,
-        other: &mut std::collections::HashMap<String, Conversation>,
-        old: String,
-        new: &str,
-    ) {
-        if old != new {
-            let next = other.remove(new).unwrap_or_default();
-            other.insert(old, std::mem::replace(self, next));
-        }
-    }
-}
+use history::{Conversation, History};
 struct App {
     logo: eg::TextureHandle,
     db: Arc<Manager>,
@@ -702,7 +687,7 @@ struct App {
     trial: Option<(Arc<Slot>, String, Option<PathBuf>)>,
     selection: String,
     conversation: Conversation,
-    sessions: std::collections::HashMap<String, Conversation>,
+    history: History,
     section: usize,
     copied: Option<(&'static str, Instant)>,
     installed: Option<hub::Installed>,
@@ -729,6 +714,7 @@ impl App {
         });
         Self {
             logo,
+            history: History::open(&db.home),
             db,
             tab: 0,
             chip: if cfg!(target_os = "macos") { 0 } else { 2 },
@@ -754,7 +740,7 @@ impl App {
             trial: None,
             selection: String::new(),
             conversation: Default::default(),
-            sessions: Default::default(),
+
             section: 0,
             copied: None,
             installed: None,
@@ -1043,11 +1029,12 @@ impl App {
                                     if !self.busy {
                                         self.tab = 1;
 
-                                        self.conversation.swap(
-                                            &mut self.sessions,
-                                            std::mem::replace(&mut self.selection, v.id.clone()),
+                                        self.history.switch(
+                                            &mut self.conversation,
+                                            &self.selection,
                                             &v.id,
                                         );
+                                        self.selection = v.id.clone();
                                     }
                                 } else {
                                     if matches!(v.task, Task::Detect | Task::Image) {
@@ -1886,7 +1873,7 @@ impl App {
         });
     }
     fn chat(&mut self, ui: &mut Ui) {
-        let options: Vec<_> = self
+        let mut options: Vec<_> = self
             .db
             .list()
             .into_iter()
@@ -1906,6 +1893,29 @@ impl App {
                 })
             })
             .collect();
+        let ready = options.iter().any(|m| m.spec.id == self.selection);
+        if !ready && !self.conversation.messages.is_empty() {
+            let slot = self
+                .db
+                .get(&self.selection)
+                .ok()
+                .filter(|s| s.spec.lock().unwrap().task == Task::Chat);
+            let mut spec = slot
+                .as_ref()
+                .map(|s| s.spec.lock().unwrap().clone())
+                .unwrap_or_else(|| Spec::from_path(PathBuf::new()));
+            spec.id = self.selection.clone();
+            let phase = if let Some(s) = &slot {
+                s.status.lock().unwrap().phase
+            } else {
+                "Model unavailable"
+            };
+            options.push(chat_header::Model {
+                spec,
+                phase,
+                device: String::new(),
+            });
+        }
         let Some(first) = options.first() else {
             let profiles: Vec<_> = self
                 .db
@@ -1925,11 +1935,9 @@ impl App {
                 let browse = chat_view::heading(u, profiles.len());
                 for (slot, spec, pending) in profiles {
                     if chat_view::profile(u, &spec, pending, !loading && !self.busy) {
-                        self.conversation.swap(
-                            &mut self.sessions,
-                            std::mem::replace(&mut self.selection, spec.id.clone()),
-                            &spec.id,
-                        );
+                        self.history
+                            .switch(&mut self.conversation, &self.selection, &spec.id);
+                        self.selection = spec.id.clone();
                         self.manage(slot, true);
                     }
                 }
@@ -1952,11 +1960,17 @@ impl App {
             self.selection = first.spec.id.clone();
         }
         let reset = chat_header::show(ui, &options, &mut self.selection, self.busy);
-        self.conversation
-            .swap(&mut self.sessions, old, &self.selection);
+        self.history
+            .switch(&mut self.conversation, &old, &self.selection);
         if reset {
-            self.conversation = Default::default();
+            self.history
+                .archive(&mut self.conversation, &self.selection);
+            return;
         }
+        let can_send = self
+            .db
+            .get(&self.selection)
+            .is_ok_and(|s| s.ready() && s.spec.lock().unwrap().task == Task::Chat);
         let active = options
             .iter()
             .find(|m| m.spec.id == self.selection)
@@ -1965,7 +1979,7 @@ impl App {
         panel(ui, |ui| {
             let height = (ui.ctx().screen_rect().height() - 376.).max(145.);
             eg::ScrollArea::vertical()
-                .id_salt(("chat history", &self.selection))
+                .id_salt(("chat history", &self.conversation.id))
                 .stick_to_bottom(true)
                 .max_height(height)
                 .show(ui, |ui| {
@@ -1992,7 +2006,8 @@ impl App {
                                         Some(Finish::Failed) => label(ui, "Request failed"),
                                         Some(Finish::Limit) => {
                                             label(ui, "Response limit reached");
-                                            if !self.busy
+                                            if can_send
+                                                && !self.busy
                                                 && i + 1 == self.conversation.messages.len()
                                                 && ui.button("Continue").clicked()
                                             {
@@ -2009,7 +2024,26 @@ impl App {
                 });
         });
         ui.horizontal(|ui| {
-            let id = ui.make_persistent_id(("composer", &self.selection));
+            if !can_send && !self.busy {
+                if let Some(slot) = self
+                    .db
+                    .get(&self.selection)
+                    .ok()
+                    .filter(|s| s.spec.lock().unwrap().task == Task::Chat)
+                {
+                    let loading = slot.status.lock().unwrap().phase == "Loading";
+                    if loading {
+                        ui.spinner();
+                        label(ui, "Loading model…");
+                    } else if primary(ui, "Load model to continue") {
+                        self.manage(slot, true);
+                    }
+                } else {
+                    label(ui, "Read only · This model is no longer in your library.");
+                }
+                return;
+            }
+            let id = ui.make_persistent_id(("composer", &self.conversation.id));
             let enter = !self.busy
                 && ui.memory(|m| m.has_focus(id))
                 && ui.input_mut(|i| take_submit(&mut i.events));
@@ -2066,6 +2100,8 @@ impl App {
                 self.conversation
                     .messages
                     .push(("assistant".into(), String::new(), None));
+                self.conversation.updated = chrono::Utc::now().timestamp_micros();
+                self.save_chat();
                 self.busy = true;
                 self.cancel.store(false, Ordering::SeqCst);
                 let db = self.db.clone();
@@ -2364,7 +2400,8 @@ impl eframe::App for App {
                             *s = text
                         }
                     }
-                    self.busy = false
+                    self.busy = false;
+                    self.save_chat();
                 }
                 Event::Stopped(s) => {
                     self.stop = None;
@@ -2390,13 +2427,14 @@ impl eframe::App for App {
                     ui.image((self.logo.id(), Vec2::splat(40.)));
                     ui.label(Text::new("Nexus").size(23.).strong().color(C::WHITE));
                 });
-                ui.add_space(29.);
+                let compact = self.tab == 1 && ui.available_height() < 640.;
+                ui.add_space(if compact { 6. } else { 29. });
                 ui.label(Text::new("WORKSPACE").size(11.).color(SOFT));
                 ui.add_space(6.);
                 for i in [0, 1, 4, 5, 2, 3] {
                     let t = &TABS[i];
                     let (rect, click) = ui.allocate_exact_size(
-                        Vec2::new(ui.available_width(), 43.),
+                        Vec2::new(ui.available_width(), if compact { 30. } else { 43. }),
                         eg::Sense::click(),
                     );
                     let active = self.tab == i;
@@ -2510,6 +2548,9 @@ impl eframe::App for App {
                     {
                         self.tab = i
                     }
+                }
+                if self.tab == 1 {
+                    self.chat_sidebar(ui);
                 }
                 ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
                     ui.label(
