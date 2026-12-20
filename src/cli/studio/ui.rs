@@ -10,7 +10,8 @@ const ACC: C = C::from_rgb(96, 82, 225);
 const MINT: C = C::from_rgb(62, 206, 171);
 const NAV: C = C::from_rgb(19, 23, 43);
 const SOFT: C = C::from_rgb(172, 181, 210);
-const TABS: [&str; 4] = ["Dashboard", "Chat", "Models", "Server"];
+mod audio;
+const TABS: [&str; 5] = ["Dashboard", "Chat", "Models", "Server", "Audio"];
 fn label(ui: &mut Ui, value: impl Into<String>) {
     ui.label(
         Text::new(value.into())
@@ -63,9 +64,67 @@ fn title(ui: &mut Ui, t: &str) {
 fn gb(v: u64) -> String {
     format!("{:.1} GB", v as f64 / 1073741824.)
 }
-fn percent(v: Option<f32>) -> String {
-    v.map(|f| format!("{f:.0}%"))
-        .unwrap_or_else(|| "N/A".into())
+fn usage(value: Option<f32>, dark: bool) -> (String, C) {
+    let Some(v) = value.filter(|v| v.is_finite()) else {
+        return (
+            "N/A".into(),
+            if dark { SOFT } else { C::from_rgb(84, 95, 122) },
+        );
+    };
+    let pct = v.clamp(0., 100.).round() as u8;
+    let color = match (pct, dark) {
+        (0..=49, false) => C::from_rgb(0, 111, 78),
+        (0..=49, true) => MINT,
+        (50..=79, false) => C::from_rgb(162, 75, 0),
+        (50..=79, true) => C::from_rgb(255, 185, 82),
+        (_, false) => C::from_rgb(190, 36, 53),
+        (_, true) => C::from_rgb(255, 128, 139),
+    };
+    (format!("{pct}%"), color)
+}
+
+#[test]
+fn usage_colors_follow_displayed_value() {
+    for dark in [false, true] {
+        let color = |n| usage(Some(n), dark).1;
+        assert_ne!(color(49.), color(50.));
+        assert_eq!(color(49.8), color(79.));
+        assert_ne!(color(79.), color(80.));
+        assert_eq!(usage(None, dark).0, "N/A");
+    }
+}
+
+fn theme_button(ui: &mut Ui, dark: bool) -> bool {
+    let hint = if dark {
+        "Switch to light theme"
+    } else {
+        "Switch to dark theme"
+    };
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(36.), eg::Sense::click());
+    response.widget_info(|| eg::WidgetInfo::labeled(eg::WidgetType::Button, true, hint));
+    let bg = if response.hovered() || response.has_focus() {
+        ACC
+    } else {
+        C::from_rgb(43, 49, 86)
+    };
+    let p = ui.painter();
+    p.rect_filled(rect, 9, bg);
+    let center = rect.center();
+    if dark {
+        let stroke = Stroke::new(1.7_f32, C::WHITE);
+        p.circle_stroke(center, 4.5, stroke);
+        for i in 0..8 {
+            let ray = Vec2::angled(i as f32 * std::f32::consts::FRAC_PI_4);
+            p.line_segment([center + ray * 7., center + ray * 10.], stroke);
+        }
+    } else {
+        p.circle_filled(center, 8.5, C::WHITE);
+        p.circle_filled(center + eg::vec2(4., -3.5), 7.5, bg);
+    }
+    response
+        .on_hover_cursor(eg::CursorIcon::PointingHand)
+        .on_hover_text(hint)
+        .clicked()
 }
 fn history_index(len: usize, fraction: f32) -> Option<usize> {
     // The live edge is always on the right, even during the first minute.
@@ -299,11 +358,15 @@ mod history_tests {
 fn short(v: &str) -> String {
     v.chars().take(360).collect()
 }
+enum Discovery {
+    Results(Vec<hub::Entry>),
+    Files(hub::Package),
+}
 enum Event {
     Started,
     Status(String),
-    Search(Vec<String>),
-    Inspect(hub::Package),
+    Discovery(u64, Result<Discovery, String>),
+    Audio(Result<String, String>),
     Imported(Spec),
     Token(String),
     Answer(String),
@@ -318,8 +381,14 @@ struct App {
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     notice: String,
+    audio: audio::Audio,
+    request: u64,
+    searching: bool,
+    selected_file: String,
     search: String,
-    results: Vec<String>,
+    results: Option<Vec<hub::Entry>>,
+    device: hub::Device,
+    category: hub::Category,
     package: Option<hub::Package>,
     edit: Option<Spec>,
     trial: Option<(Arc<Slot>, String, Option<PathBuf>)>,
@@ -353,8 +422,14 @@ impl App {
             tx,
             rx,
             notice: String::new(),
+            audio: audio::Audio::default(),
+            request: 0,
+            searching: false,
+            selected_file: String::new(),
             search: String::new(),
-            results: vec![],
+            results: None,
+            device: hub::Device::Gpu,
+            category: hub::Category::All,
             package: None,
             edit: None,
             trial: None,
@@ -481,7 +556,8 @@ impl App {
                         u.horizontal(|u| {
                             u.strong(*id);
                             right(u, |u| {
-                                u.label(Text::new(percent(*v)).size(23.).strong());
+                                let (number, color) = usage(*v, self.dark);
+                                u.label(Text::new(number).size(23.).strong().color(color));
                             });
                         });
                         label(u, detail);
@@ -559,7 +635,14 @@ impl App {
             .db
             .list()
             .into_iter()
-            .filter(|s| all || s.ready() || s.status.lock().unwrap().phase == "Loading")
+            .filter(|s| {
+                if all {
+                    self.device
+                        .matches(hub::Device::for_path(&s.spec.lock().unwrap().path))
+                } else {
+                    s.ready() || s.status.lock().unwrap().phase == "Loading"
+                }
+            })
             .collect::<Vec<_>>();
         panel(ui, |ui| {
             ui.horizontal(|ui| {
@@ -616,6 +699,7 @@ impl App {
                     .saturating_sub((s.phase == "Running") as usize);
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
+                    brand::show(ui, &v.path, &v.id);
                     let display = if v.id.chars().count() > 34 {
                         format!("{}…", v.id.chars().take(33).collect::<String>())
                     } else {
@@ -662,7 +746,15 @@ impl App {
                                         self.messages.clear();
                                     }
                                 } else {
-                                    self.trial = Some((slot.clone(), String::new(), None));
+                                    if matches!(v.task, Task::Whisper | Task::Speech) {
+                                        if !self.audio.running {
+                                            self.audio.id = v.id.clone();
+                                            self.audio.output.clear();
+                                            self.tab = 4;
+                                        }
+                                    } else {
+                                        self.trial = Some((slot.clone(), String::new(), None));
+                                    }
                                 }
                             }
                         } else if s.phase != "Loading" {
@@ -828,8 +920,74 @@ impl App {
             self.trial = Some((slot, prompt, file));
         }
     }
+    fn discover(&mut self, query: String) {
+        self.request += 1;
+        self.searching = true;
+        let id = self.request;
+        self.package = None;
+        let device = self.device;
+        let repo = hub::repository(&query);
+        if repo.is_none() {
+            self.results = Some(vec![]);
+        }
+        self.job(
+            if repo.is_some() {
+                "Checking files…"
+            } else {
+                "Searching…"
+            },
+            move |_| {
+                let result = match repo {
+                    Some(repo) => hub::inspect(&repo).map(Discovery::Files),
+                    None => hub::search(&query, device).map(Discovery::Results),
+                };
+                Ok(Event::Discovery(id, result.map_err(|e| e.to_string())))
+            },
+        );
+    }
     fn models(&mut self, ui: &mut Ui) {
         self.trial(ui);
+        #[cfg(windows)]
+        {
+            use hub::Device;
+            let previous = self.device;
+            ui.columns(2, |columns| {
+                for (col, (device, caption)) in columns.iter_mut().zip([
+                    (Device::Gpu, "GPU   /   GGUF"),
+                    (Device::Npu, "NPU   /   OpenVINO + ONNX"),
+                ]) {
+                    let active = self.device == device;
+                    let mut text = Text::new(caption).size(16.).strong();
+                    if active {
+                        text = text.color(C::WHITE);
+                    }
+                    let mut button = Button::new(text).corner_radius(10);
+                    if active {
+                        button = button.fill(ACC);
+                    }
+                    if col
+                        .add_sized([col.available_width(), 42.], button)
+                        .clicked()
+                    {
+                        self.device = device;
+                    }
+                }
+            });
+            if previous != self.device {
+                self.request += 1;
+                self.searching = false;
+                self.results = None;
+                if !self.search.trim().is_empty() {
+                    self.discover(self.search.trim().to_owned());
+                }
+                self.category = hub::Category::All;
+                self.package = None;
+            }
+            label(ui, match self.device {
+                Device::Gpu => "GGUF models • Select CUDA for NVIDIA GPU acceleration. Auto uses CPU.",
+                Device::Npu => "OpenVINO and ONNX models • Auto uses Intel NPU when supported, otherwise CPU.",
+            });
+        }
         ui.horizontal_wrapped(|ui| {
             if primary(ui, "Import folder") {
                 if let Some(p) = rfd::FileDialog::new().pick_folder() {
@@ -890,7 +1048,15 @@ impl App {
                     if primary(ui, "Save model") {
                         match self.db.register(spec.clone()) {
                             Ok(_) => {
+                                self.device = hub::Device::for_path(&spec.path);
                                 keep = false;
+                                if matches!(spec.task, Task::Whisper | Task::Speech)
+                                    && !self.audio.running
+                                {
+                                    self.audio.id = spec.id.clone();
+                                    self.audio.output.clear();
+                                    self.tab = 4;
+                                }
                                 self.notice = "Saved to library".into()
                             }
                             Err(e) => self.notice = e.to_string(),
@@ -918,23 +1084,34 @@ impl App {
                     || (field.lost_focus() && ui.input(|i| i.key_pressed(eg::Key::Enter)))
                 {
                     let q = self.search.trim().to_owned();
-                    if q.contains('@') {
-                        self.job("Checking revision…", move |_| {
-                            Ok(Event::Inspect(hub::inspect(&q)?))
-                        })
+                    self.category = hub::Category::All;
+                    if q.is_empty() {
+                        self.request += 1;
+                        self.searching = false;
+                        self.results = None;
+                        self.package = None;
+                        self.notice.clear();
                     } else {
-                        self.job("Searching…", move |_| Ok(Event::Search(hub::search(&q)?)))
+                        self.discover(q);
                     }
                 }
                 if ui.button("Catalog").clicked() {
-                    self.results.clear();
+                    self.request += 1;
+                    self.searching = false;
+                    self.package = None;
+                    self.notice.clear();
+                    self.results = None;
+                    self.category = hub::Category::All;
                     self.search.clear();
                 }
             });
             if let Some(pkg) = self.package.take() {
                 let mut keep = true;
                 ui.separator();
-                ui.strong(&pkg.repo);
+                ui.horizontal(|ui| {
+                    brand::show(ui, Path::new(""), &pkg.repo);
+                    ui.strong(&pkg.repo);
+                });
                 label(
                     ui,
                     format!(
@@ -946,8 +1123,48 @@ impl App {
                     "Model card and license",
                     format!("https://huggingface.co/{}", pkg.repo),
                 );
-                for f in &pkg.options {
-                    if ui.button(format!("Download   {f}")).clicked() {
+                let options: Vec<_> = pkg
+                    .options
+                    .iter()
+                    .filter(|f| self.device.matches(hub::Device::for_path(Path::new(f))))
+                    .collect();
+                if let Some(first) = options.first() {
+                    if !options.contains(&&self.selected_file) {
+                        self.selected_file = (*first).clone();
+                    }
+                    let option_title = |f: &str| {
+                        let size = match pkg.size(f) {
+                            Some(n) if n >= 1_000_000_000 => format!("{:.2} GB", n as f64 / 1e9),
+                            Some(n) => format!("{:.1} MB", n as f64 / 1e6),
+                            None => "Size unavailable".into(),
+                        };
+                        format!("{}    •    {}", hub::variant(f), size)
+                    };
+                    label(ui, format!("Choose a file   /   {} options", options.len()));
+                    eg::ComboBox::from_id_salt("model-variant")
+                        .width(ui.available_width().min(440.))
+                        .height(260.)
+                        .selected_text(option_title(&self.selected_file))
+                        .show_ui(ui, |ui| {
+                            for f in options {
+                                ui.selectable_value(
+                                    &mut self.selected_file,
+                                    f.clone(),
+                                    option_title(f),
+                                )
+                                .on_hover_text(f);
+                            }
+                        });
+                    let f = &self.selected_file;
+                    ui.add(
+                        eg::Label::new(Text::new(f).size(12.))
+                            .wrap()
+                            .selectable(true),
+                    );
+                    if f.ends_with(".gguf") {
+                        label(ui,"Download size excludes runtime memory. Lower quantization usually needs less memory.");
+                    }
+                    if primary(ui, "Download selected file") {
                         let p = pkg.clone();
                         let choice = f.clone();
                         let tx = self.tx.clone();
@@ -963,6 +1180,8 @@ impl App {
                         });
                         keep = false
                     }
+                } else {
+                    label(ui, "No files for this device. Try the other tab.");
                 }
                 if ui.button("Close").clicked() {
                     keep = false
@@ -971,33 +1190,84 @@ impl App {
                     self.package = Some(pkg)
                 }
             }
-            let entries: Vec<_> = if self.results.is_empty() {
-                hub::CATALOG
-                    .iter()
-                    .map(|(id, d)| (id.to_string(), *d))
-                    .collect()
-            } else {
-                self.results
-                    .iter()
-                    .map(|x| (x.clone(), "Public repository"))
-                    .collect()
+            let catalog;
+            let entries = match &self.results {
+                Some(results) => results,
+                None => {
+                    catalog = hub::catalog();
+                    &catalog
+                }
             };
-            for (id, desc) in entries {
+            let entries: Vec<_> = entries
+                .iter()
+                .filter(|e| self.device.matches(e.device))
+                .collect();
+            ui.horizontal_wrapped(|ui| {
+                for category in hub::FILTERS {
+                    let count = entries
+                        .iter()
+                        .filter(|e| category == hub::Category::All || e.category == category)
+                        .count();
+                    if category == hub::Category::All || count > 0 || self.category == category {
+                        ui.selectable_value(
+                            &mut self.category,
+                            category,
+                            format!("{category:?}  {count}"),
+                        );
+                    }
+                }
+            });
+            let category = self.category;
+            let mut visible = entries
+                .iter()
+                .filter(|e| category == hub::Category::All || e.category == category)
+                .peekable();
+            if self.searching {
+                ui.spinner();
+            } else if visible.peek().is_none() {
+                label(ui, "No matching models. Select All or try another search.");
+            }
+            let mut inspect = None;
+            for entry in visible {
+                let id = &entry.id;
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
+                    brand::show(ui, Path::new(""), id);
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 130.).max(200.));
-                        ui.strong(&id);
-                        label(ui, desc);
+                        ui.strong(id);
+                        if entry.category == hub::Category::Video {
+                            label(
+                                ui,
+                                format!(
+                                    "Video  /  {}  /  Hugging Face only • No local inference",
+                                    entry.description
+                                ),
+                            );
+                        } else if entry
+                            .description
+                            .starts_with(&format!("{:?}", entry.category))
+                        {
+                            label(ui, &entry.description);
+                        } else {
+                            label(
+                                ui,
+                                format!("{:?}  /  {}", entry.category, entry.description),
+                            );
+                        }
                     });
                     right(ui, |ui| {
-                        if ui.button("View files").clicked() {
-                            self.job("Checking package…", move |_| {
-                                Ok(Event::Inspect(hub::inspect(&id)?))
-                            })
+                        if entry.category == hub::Category::Video {
+                            ui.hyperlink_to("Hugging Face", format!("https://huggingface.co/{id}"))
+                                .on_hover_text("Video inference is unavailable in Nexus");
+                        } else if ui.button("View files").clicked() {
+                            inspect = Some(id.clone());
                         }
                     });
                 });
+            }
+            if let Some(id) = inspect {
+                self.discover(id);
             }
         });
     }
@@ -1031,6 +1301,10 @@ impl App {
         }
         ui.horizontal_wrapped(|ui| {
             ui.add_enabled_ui(!self.busy, |ui| {
+                if let Ok(slot) = self.db.get(&self.selection) {
+                    let spec = slot.spec.lock().unwrap();
+                    brand::show(ui, &spec.path, &spec.id);
+                }
                 eg::ComboBox::from_id_salt("conversation")
                     .selected_text(&self.selection)
                     .show_ui(ui, |ui| {
@@ -1210,6 +1484,23 @@ impl App {
             }
         });
         panel(ui, |ui| {
+            title(ui, "Local MCP server");
+            label(ui, "Connect a trusted MCP client over stdio. The client starts a separate Nexus process and loads models on demand.");
+            ui.horizontal_wrapped(|ui| {
+                ui.monospace("nexus mcp");
+                if ui.button("Copy MCP config").clicked() {
+                    match mcp::config() {
+                        Ok(config) => {
+                            ui.ctx().copy_text(config);
+                            self.notice = "MCP configuration copied".into();
+                        }
+                        Err(err) => self.notice = err.to_string(),
+                    }
+                }
+            });
+            label(ui, "Tools   /   list_models   ·   chat   ·   embed");
+        });
+        panel(ui, |ui| {
             title(ui, "Access keys");
             label(
                 ui,
@@ -1255,14 +1546,37 @@ impl eframe::App for App {
                     self.notice = "Server started".into()
                 }
                 Event::Status(s) => self.notice = s,
-                Event::Search(v) => {
-                    self.notice = format!("{} search results", v.len());
-                    self.results = v;
-                    self.package = None
-                }
-                Event::Inspect(p) => {
+                Event::Audio(result) => {
+                    self.audio.running = false;
                     self.notice.clear();
-                    self.package = Some(p)
+                    self.audio.output = result.unwrap_or_else(|err| format!("Audio error • {err}"));
+                }
+                Event::Discovery(id, result) => {
+                    if id != self.request {
+                        continue;
+                    }
+                    self.searching = false;
+                    match result {
+                        Ok(Discovery::Results(v)) => {
+                            self.notice = format!("{} search results", v.len());
+                            self.results = Some(v);
+                            self.package = None;
+                        }
+                        Ok(Discovery::Files(pkg)) => {
+                            self.notice.clear();
+                            if !pkg
+                                .options
+                                .iter()
+                                .any(|f| self.device.matches(hub::Device::for_path(Path::new(f))))
+                            {
+                                self.device = hub::Device::for_path(Path::new(&pkg.options[0]));
+                                self.results = None;
+                            }
+                            self.selected_file.clear();
+                            self.package = Some(pkg);
+                        }
+                        Err(err) => self.notice = err,
+                    }
                 }
                 Event::Imported(s) => {
                     self.notice = "Download complete. Review settings and save.".into();
@@ -1306,7 +1620,8 @@ impl eframe::App for App {
                 ui.add_space(29.);
                 ui.label(Text::new("WORKSPACE").size(11.).color(SOFT));
                 ui.add_space(6.);
-                for (i, t) in TABS.iter().enumerate() {
+                for i in [0, 1, 4, 2, 3] {
+                    let t = &TABS[i];
                     let (rect, click) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 43.),
                         eg::Sense::click(),
@@ -1358,6 +1673,11 @@ impl eframe::App for App {
                                 ));
                             }
                         }
+                        4 => {
+                            for (x, h) in [(-8., 3.), (-4., 6.), (0., 9.), (4., 5.), (8., 2.)] {
+                                pen.line_segment([a + eg::vec2(x, -h), a + eg::vec2(x, h)], stroke);
+                            }
+                        }
                         _ => {
                             for y in [-4.5, 4.5] {
                                 pen.rect_stroke(
@@ -1396,20 +1716,7 @@ impl eframe::App for App {
                         .size(11.)
                         .color(SOFT),
                     );
-                    if ui
-                        .add(
-                            Button::new(
-                                Text::new(if self.dark {
-                                    "Light theme"
-                                } else {
-                                    "Dark theme"
-                                })
-                                .color(C::WHITE),
-                            )
-                            .fill(C::from_rgb(43, 49, 86)),
-                        )
-                        .clicked()
-                    {
+                    if theme_button(ui, self.dark) {
                         self.dark = !self.dark;
                         ctx.set_visuals(if self.dark {
                             eg::Visuals::dark()
@@ -1468,6 +1775,7 @@ impl eframe::App for App {
                         }
                         1 => self.chat(ui),
                         2 => self.models(ui),
+                        4 => self.audio_page(ui),
                         _ => self.server(ui),
                     });
             });

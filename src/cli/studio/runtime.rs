@@ -16,7 +16,21 @@ pub fn python(home: &Path) -> Result<PathBuf> {
 /// Package layout: signed-off CLI bytes, runtime ZIP, u64 length, SHA256, magic.
 /// Each distinct payload gets its own directory. Concurrent extractions use atomic rename.
 pub fn python(home: &Path) -> Result<PathBuf> {
-    let mut exe = fs::File::open(std::env::current_exe()?)?;
+    let executable = std::env::current_exe()?;
+    // Installer layout. Keep the immutable runtime separate from the user's model library.
+    if let Some(dir) = executable.parent() {
+        let installed = dir.join("runtime/python.exe");
+        if dir.join("nexus-installed.txt").is_file() {
+            ensure!(
+                installed.is_file(),
+                "Missing runtime. Repair the Nexus installation."
+            );
+            return Ok(std::env::var_os("NEXUS_PYTHON")
+                .map(PathBuf::from)
+                .unwrap_or(installed));
+        }
+    }
+    let mut exe = fs::File::open(executable)?;
     let len = exe.seek(SeekFrom::End(-48))?;
     let mut footer = [0; 48];
     exe.read_exact(&mut footer)?;

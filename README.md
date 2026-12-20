@@ -6,9 +6,9 @@ Nexus runs local AI models on Windows, macOS and Linux. The Windows desktop comb
 
 On Apple Silicon, [build Nexus.app](docs/macos.md) for the shared desktop and local server. Auto selects Metal for compatible GGUF models and falls back to CPU if GPU loading fails. CPU mode uses Apple Accelerate.
 
-**[Download the Windows x64 beta](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.1)** · [Windows guide](docs/windows.md) · [Hardware results](docs/windows-validation.md)
+**[Download the Windows x64 and macOS arm64 installers](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.2)** · [Windows guide](docs/windows.md) · [Hardware results](docs/windows-validation.md)
 
-Open `nexus.exe` to browse models, import local files, run chat or manage a multi-model server. The single executable unpacks its private runtime on first launch. Model weights are separate. The server supports OpenAI and Ollama client subsets, API roles, Docker Desktop access and optional HTTPS on a private network.
+Open `nexus.exe` to browse models, import local files, run chat or manage a multi-model server. The Windows setup wizard installs a private runtime alongside the application. On macOS, open the disk image and run Install Nexus.pkg. Model weights are separate. The server supports OpenAI and Ollama client subsets, API roles, Docker Desktop access and optional HTTPS on a private network.
 
 ![Windows dashboard](docs/assets/windows-dashboard.png)
 

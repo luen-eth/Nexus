@@ -13,8 +13,10 @@ use std::{
     time::{Duration, Instant},
 };
 mod api;
+mod brand;
 mod hub;
 mod manager;
+mod mcp;
 #[cfg(any(target_os = "macos", test))]
 mod metal;
 mod runtime;
@@ -26,7 +28,7 @@ mod ui;
     name = "nexus",
     version,
     about = "Nexus Desktop and local model server",
-    after_help = "Actions include desktop, probe, register, infer, run and serve. See the platform guides in docs for examples."
+    after_help = "Actions include desktop, probe, register, infer, run, mcp and serve. See the platform guides in docs for examples."
 )]
 struct Options {
     #[arg(default_value = "desktop")]
@@ -61,7 +63,7 @@ struct Options {
 pub fn matches() -> bool {
     let args: Vec<_> = std::env::args().collect();
     match args.get(1).map(String::as_str) {
-        None | Some("desktop" | "serve" | "probe" | "register" | "infer") => true,
+        None | Some("desktop" | "serve" | "probe" | "register" | "infer" | "mcp") => true,
         Some("run") => args.iter().enumerate().any(|(idx, s)| {
             let (key, value) = s.split_once('=').unwrap_or_else(|| {
                 (
@@ -91,6 +93,9 @@ pub async fn start() -> Result<()> {
     let home = runtime::app_home()?;
     let rt = Runtime::new(runtime::python(&home)?);
     let db = Manager::open(home, rt)?;
+    if opts.action == "mcp" {
+        return mcp::run(&db);
+    }
     if opts.action == "probe" {
         println!("{}", db.probe());
         return Ok(());

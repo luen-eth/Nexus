@@ -1,13 +1,13 @@
 # Nexus for Windows
 
-[Download the Windows x64 beta](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.1) · [Hardware results](windows-validation.md) · [Rust NPU library](https://github.com/luen-eth/nexus-npu)
+[Download the Windows x64 beta](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.2) · [Hardware results](windows-validation.md) · [Rust NPU library](https://github.com/luen-eth/nexus-npu)
 
 ![Nexus on Windows with two NPU models and one CUDA model](assets/windows-dashboard.png)
 
 ## Start here
 
 1. Use Windows 11 x64 with current graphics drivers. For NPU workloads, install the Intel AI Boost driver from your device vendor. The NVIDIA path needs a compatible NVIDIA driver. CPU mode works without either accelerator.
-2. Compare `Get-FileHash .\nexus.exe -Algorithm SHA256` with the release notes. The beta is unsigned. Double-click `nexus.exe`. On first launch allow time for the private runtime to unpack into `%LOCALAPPDATA%\Nexus\runtime`. The app opens the Dashboard. Internet access is required for online discovery and download. Models are separate.
+2. For a setup build, verify the supplied SHA-256 and run `Nexus-<version>-Windows-x64-Setup.exe`. Select the installation folder and optional desktop shortcut. Launch Nexus from Start. The installer places the engine and OpenVINO runtime under the application folder. Windows Settings can uninstall the application without deleting your model library. The older beta.1 uses the portable layout and unpacks on first use. Both layouts keep user data in `%LOCALAPPDATA%\Nexus` by default.
 3. Open **Models**. Start with BGE for a small embedding test or LFM2.5 for chat. Choose **View files**, review the license and download a ready package. For a local GenAI export use **Import folder**. For an ONNX graph, an IR XML with its matching BIN or a GGUF file use **Import file**.
 4. Choose a unique ID, task, backend and idle time. Save the model and press **Load**. The first compilation can take several minutes. Use **Try** to run a loaded model. Image generation, speech, detection, embeddings and tensor results can be saved to a file. For text chat, select a model in **Chat**, send a message and use **Stop** to cancel decoding.
 5. **Unload** frees one model and preserves the files. Other models stay available. To change settings unload the model and choose **Edit**. Automatic unloading can be disabled or set to 5, 15 or 30 minutes. A sleeping model wakes on the next request. A manually unloaded model needs an explicit load.
@@ -16,7 +16,7 @@ The public Hugging Face search also accepts `owner/model@revision` for a tag or 
 
 ## Execution and metrics
 
-The Windows executable contains the Rust engine, egui UI and server, plus a compressed CPython runtime with OpenVINO, GenAI, tokenizers and their dependencies. Each OpenVINO session owns a private worker process managed by [nexus-npu 0.1.2](https://github.com/luen-eth/nexus-npu/releases/tag/v0.1.2). Native GGUF runs inside Rust. No Python installation or developer tools are needed for the release. Use `NEXUS_HOME` to override the writable data directory. Model registrations are stored in `models.json`. Use a single application instance per data directory when editing the registry.
+The Windows installation contains the Rust engine, egui UI and server, plus a private CPython runtime with OpenVINO, GenAI, tokenizers and their dependencies. Each OpenVINO session owns a private worker process managed by [nexus-npu 0.1.2](https://github.com/luen-eth/nexus-npu/releases/tag/v0.1.2). Native GGUF runs inside Rust. No Python installation or developer tools are needed for the release. Use `NEXUS_HOME` to override the writable data directory. Model registrations are stored in `models.json`. Use a single application instance per data directory when editing the registry.
 
 | Selection | Behavior |
 | --- | --- |
@@ -79,7 +79,16 @@ Repeat `--load ID` to preload more models. `run --model PATH --task chat --backe
 
 All inference requests require a model ID. The body limit is 32 MiB. This beta uses greedy text generation. Tool calls, arbitrary sampling options, remote image URLs, remote model installation and full protocol parity are outside this subset. NPU LFM uses a 512-token prompt budget. Keep conversations short or start a new chat. Embeddings use up to 128 input tokens.
 
-## Build the single executable
+## Local MCP server
+
+In **Server**, select **Copy MCP config**. Import the JSON in a trusted client that accepts an `mcpServers` configuration. For other clients, use the installed absolute path to `nexus.exe` as the command and `mcp` as the sole argument. Restart the client after registering models. A separate stdio process reads the registry on startup and loads models on demand. Running the same model in Desktop and MCP consumes memory in each process. The HTTP server may stay off.
+
+The tools are `list_models`, `chat` and `embed`. The last two accept a registered `model` ID and `text`. Chat also accepts `max_tokens` between 1 and 2048.
+
+## Build the Windows setup wizard
+
+Use NSIS 3.11 or later with `makensis.exe` on PATH. The wizard uses a per-user installation, defaults to `%LOCALAPPDATA%\Programs\Nexus` and supports English and Turkish. Close all Nexus instances before updating. Use the original installation directory for updates.
+
 
 Use Windows x64, stable Rust MSVC, Visual Studio C++ Build Tools, CMake, libclang and CPython 3.12 x64 with its complete standard library. Set `LIBCLANG_PATH` to the directory containing libclang.dll if needed. Run from a fresh checkout in Developer PowerShell so an earlier dynamic CMake cache is not reused. The CRT path must point to your redistributable x64 VC143 directory. Review the applicable redistribution terms before distribution.
 
@@ -97,7 +106,13 @@ $python = ".\.runtime\Scripts\python.exe"
 $crt = Join-Path $env:VCToolsRedistDir "x64\Microsoft.VC143.CRT"
 & $python packaging/windows/runtime.py $crt runtime.zip
 & $python packaging/windows/notices.py runtime.zip
-& $python packaging/windows/package.py target/x86_64-pc-windows-msvc/release/nexus.exe runtime.zip nexus.exe
+& $python packaging/windows/installer.py target/x86_64-pc-windows-msvc/release/nexus.exe runtime.zip dist
 ```
 
-The raw Cargo executable expects `NEXUS_PYTHON` to point to a trusted interpreter for OpenVINO. The packaged executable resolves its own runtime. The ZIP is extracted by digest under the data folder and contains CPython, package notices and the Rust dependency license index. Do not append bytes to the packaged executable. The release layout uses a fixed footer at the end of the file.
+The installer expects an unmodified Cargo executable and a runtime ZIP including the Rust license index. The installed application reads `runtime/python.exe` from its installation directory. For development, set `NEXUS_PYTHON` to a trusted interpreter. The legacy portable packager remains available for older deployments.
+
+To exercise the installer on a clean disposable Windows account, run the following command with a trusted local build. This installs twice into an isolated path, checks the registered model, probes devices, uninstalls and verifies user data retention.
+
+```powershell
+py -3.12 packaging/windows/check_setup.py dist/Nexus-0.3.0-beta.2-Windows-x64-Setup.exe C:\fixtures\SmolLM2.gguf
+```

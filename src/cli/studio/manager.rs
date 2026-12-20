@@ -326,6 +326,11 @@ impl Manager {
             "Choose Auto or CPU, or use Metal with a supported GGUF model"
         );
         if s.gguf() {
+            // sysinfo 0.35 on macOS subtracts compressed pages from free and
+            // inactive pages, which can yield zero even for small models.
+            // used_memory already counts the compressor and wired pages.
+            #[cfg(target_os = "macos")]
+            let free = sys.total_memory().saturating_sub(sys.used_memory());
             ensure!(
                 fs::metadata(&s.path)?.len() < free,
                 "Insufficient available RAM"
