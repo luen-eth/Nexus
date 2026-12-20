@@ -1,0 +1,1561 @@
+[
+  {
+    "repo": "unsloth/gemma-4-E2B-it-GGUF",
+    "description": "Chat  /  Gemma 4 E2B",
+    "rev": "0314792d7f1f7e229411f620751375812bb9faf2",
+    "choice": "gemma-4-E2B-it-Q4_K_M.gguf",
+    "vram_mib": 2026,
+    "files": [
+      {
+        "rfilename": "gemma-4-E2B-it-Q4_K_M.gguf",
+        "size": 3106738272,
+        "sha256": "740185b21d22ceb83a11c3aa62ad5842ef32c70f6096d756bbee85a1e4ec34b8"
+      }
+    ]
+  },
+  {
+    "repo": "unsloth/gemma-4-E4B-it-GGUF",
+    "description": "Chat  /  Gemma 4 E4B",
+    "rev": "bfc15c382204943c3a8fff0c750b94ae2364d7a3",
+    "choice": "gemma-4-E4B-it-Q4_K_M.gguf",
+    "vram_mib": 3622,
+    "files": [
+      {
+        "rfilename": "gemma-4-E4B-it-Q4_K_M.gguf",
+        "size": 4977171584,
+        "sha256": "85a896a047553e842f25297ee5b031d64ff30147d9c4af17b1e4b394cd1fab87"
+      }
+    ]
+  },
+  {
+    "repo": "unsloth/gemma-4-12b-it-GGUF",
+    "description": "Chat  /  Gemma 4 12B",
+    "rev": "fc034cfff751157913579611efad8462ac1be606",
+    "choice": "gemma-4-12b-it-Q4_K_M.gguf",
+    "vram_mib": 7935,
+    "files": [
+      {
+        "rfilename": "gemma-4-12b-it-Q4_K_M.gguf",
+        "size": 7121861440,
+        "sha256": "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42"
+      }
+    ]
+  },
+  {
+    "repo": "prism-ml/Bonsai-27B-gguf",
+    "description": "Chat  /  Bonsai 27B  /  1-bit",
+    "rev": "f10afb355f104535e3e3e98cf7ab7795c72bd292",
+    "choice": "Bonsai-27B-Q1_0.gguf",
+    "vram_mib": 4640,
+    "files": [
+      {
+        "rfilename": "Bonsai-27B-Q1_0.gguf",
+        "size": 3803452480,
+        "sha256": "17ef842e47450caeb8eaa3ebfbbab5d2f2278b62b79be107985fb69a2f819aa0"
+      }
+    ]
+  },
+  {
+    "repo": "OpenVINO/gemma-4-E2B-it-int4-cw-ov",
+    "description": "Chat  /  Gemma 4 E2B  /  INT4  /  Experimental NPU",
+    "rev": "e76ff6b33f133c854f1effbb8c07564e584ab30a",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "chat_template.jinja",
+        "size": 16804,
+        "sha256": null
+      },
+      {
+        "rfilename": "config.json",
+        "size": 5277,
+        "sha256": null
+      },
+      {
+        "rfilename": "generation_config.json",
+        "size": 204,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_audio_embeddings_model.bin",
+        "size": 320610452,
+        "sha256": "7542b7e2884018c0d25d2e6ecb8a07a6cd4c742384b0725c136bb06e018478a7"
+      },
+      {
+        "rfilename": "openvino_audio_embeddings_model.xml",
+        "size": 2391021,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_config.json",
+        "size": 1454,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 4413548,
+        "sha256": "6284931202b7d5aa94597eb8c76fc0838c88ec32883b264c71a8df3271a76d68"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 27929,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_language_model.bin",
+        "size": 1344865744,
+        "sha256": "1825cd2b6de5fdbcda8784ffdb1f5fdb46631728465931ee4a76f89f73d697bb"
+      },
+      {
+        "rfilename": "openvino_language_model.xml",
+        "size": 3375212,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_text_embeddings_model.bin",
+        "size": 403177480,
+        "sha256": "b20cc0dcc75b63fcf23004a756891545a258f8a58060391695a552f114cb9ca9"
+      },
+      {
+        "rfilename": "openvino_text_embeddings_model.xml",
+        "size": 7159,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_text_embeddings_per_layer_model.bin",
+        "size": 2349334608,
+        "sha256": "b07a583a8f4c57d06e538015c6000818bc28ce85679d7f388317594f7771d915"
+      },
+      {
+        "rfilename": "openvino_text_embeddings_per_layer_model.xml",
+        "size": 17966,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 17270368,
+        "sha256": "793a945d19b76e66ea1d28371db532f92c51caeb0f00f3aff0ab2116269b21aa"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 44902,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_vision_embeddings_model.bin",
+        "size": 169061916,
+        "sha256": "c5d700af921f948fe4a7d4c48220d174db39dadae444429e97ce591d5730a9ed"
+      },
+      {
+        "rfilename": "openvino_vision_embeddings_model.xml",
+        "size": 1934950,
+        "sha256": null
+      },
+      {
+        "rfilename": "preprocessor_config.json",
+        "size": 403,
+        "sha256": null
+      },
+      {
+        "rfilename": "processor_config.json",
+        "size": 1689,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer.json",
+        "size": 32169626,
+        "sha256": "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f"
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 2741,
+        "sha256": null
+      }
+    ]
+  },
+  {
+    "repo": "OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov",
+    "description": "Chat  /  INT4",
+    "rev": "4d14c299e35d8b74e3471f9e92bd1377fae50736",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "added_tokens.json",
+        "size": 605,
+        "sha256": null
+      },
+      {
+        "rfilename": "config.json",
+        "size": 772,
+        "sha256": null
+      },
+      {
+        "rfilename": "generation_config.json",
+        "size": 242,
+        "sha256": null
+      },
+      {
+        "rfilename": "merges.txt",
+        "size": 1671853,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 2189639,
+        "sha256": "3ca47601554a3b871c1e45e8f31aa6e17d726365c075fb430d1a2089484ae8d6"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 9594,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_model.bin",
+        "size": 909864660,
+        "sha256": "c06a0c7346e6cad8dea0cdf3f0e11f4f5d3dbc49fa79366b867d17cba7a1c73d"
+      },
+      {
+        "rfilename": "openvino_model.xml",
+        "size": 2435810,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 5588628,
+        "sha256": "03c324c45a915c87e03c095b739c567371e5e5e131bf13b2052ac9e659b582cc"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 25114,
+        "sha256": null
+      },
+      {
+        "rfilename": "special_tokens_map.json",
+        "size": 613,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer.json",
+        "size": 11421896,
+        "sha256": "9c5ae00e602b8860cbd784ba82a8aa14e8feecec692e7076590d014d7b7fdafa"
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 7336,
+        "sha256": null
+      },
+      {
+        "rfilename": "vocab.json",
+        "size": 2776833,
+        "sha256": null
+      }
+    ]
+  },
+  {
+    "repo": "OpenVINO/Qwen3-0.6B-int4-ov",
+    "description": "Chat  /  INT4",
+    "rev": "f864c6106efb6c7f7b4ef274a78a98e37210dddd",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "added_tokens.json",
+        "size": 707,
+        "sha256": null
+      },
+      {
+        "rfilename": "config.json",
+        "size": 766,
+        "sha256": null
+      },
+      {
+        "rfilename": "generation_config.json",
+        "size": 214,
+        "sha256": null
+      },
+      {
+        "rfilename": "merges.txt",
+        "size": 1671853,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 2189717,
+        "sha256": "d73093f72c80ebcaffb76a192727170ecd3c6a06c4df52df0e76b3f70ad9d7f7"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 11369,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_model.bin",
+        "size": 428151524,
+        "sha256": "28613e994a6e1aaf54a6fe8677eda35e8e86684e653dde09f3ba960b8e53e152"
+      },
+      {
+        "rfilename": "openvino_model.xml",
+        "size": 2895946,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 5588868,
+        "sha256": "1e31f7285e95a4d08f1e5516c5099f96e169253100b4919db936990fa1923395"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 27295,
+        "sha256": null
+      },
+      {
+        "rfilename": "special_tokens_map.json",
+        "size": 613,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer.json",
+        "size": 11422654,
+        "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 9706,
+        "sha256": null
+      },
+      {
+        "rfilename": "vocab.json",
+        "size": 2776833,
+        "sha256": null
+      }
+    ]
+  },
+  {
+    "repo": "OpenVINO/Qwen3-1.7B-int4-ov",
+    "description": "Chat  /  INT4",
+    "rev": "6f32d81e9deebeca30bb5490a7176cf4fa8c79e3",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "added_tokens.json",
+        "size": 707,
+        "sha256": null
+      },
+      {
+        "rfilename": "config.json",
+        "size": 766,
+        "sha256": null
+      },
+      {
+        "rfilename": "generation_config.json",
+        "size": 214,
+        "sha256": null
+      },
+      {
+        "rfilename": "merges.txt",
+        "size": 1671853,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 2189717,
+        "sha256": "d73093f72c80ebcaffb76a192727170ecd3c6a06c4df52df0e76b3f70ad9d7f7"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 11369,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_model.bin",
+        "size": 1181738708,
+        "sha256": "2f15d719cab2e475444ff84d77d432ecf757e0ec5b93dc1b48710802f96ef34f"
+      },
+      {
+        "rfilename": "openvino_model.xml",
+        "size": 2881902,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 5588868,
+        "sha256": "1e31f7285e95a4d08f1e5516c5099f96e169253100b4919db936990fa1923395"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 27295,
+        "sha256": null
+      },
+      {
+        "rfilename": "special_tokens_map.json",
+        "size": 613,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer.json",
+        "size": 11422654,
+        "sha256": "aeb13307a71acd8fe81861d94ad54ab689df773318809eed3cbe794b4492dae4"
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 9706,
+        "sha256": null
+      },
+      {
+        "rfilename": "vocab.json",
+        "size": 2776833,
+        "sha256": null
+      }
+    ]
+  },
+  {
+    "repo": "OpenVINO/bge-m3-int8-ov",
+    "description": "Embeddings  /  INT8",
+    "rev": "138ab1770a737dc929654b2c5e35bf9d316ab80c",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "config.json",
+        "size": 657,
+        "sha256": null
+      },
+      {
+        "rfilename": "conversion.json",
+        "size": 618,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_config.json",
+        "size": 511,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 4272179,
+        "sha256": "a016273ee13b5debc5467f3215863b70ef698453ee3343087658fd09a85eec50"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 11350,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_model.bin",
+        "size": 569173583,
+        "sha256": "80dd5181e8432b761ac4cab673cee52f287b27ccc3e3a358fd8e7cf14f811c05"
+      },
+      {
+        "rfilename": "openvino_model.xml",
+        "size": 1208825,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 5319045,
+        "sha256": "558c79a932199412884581fccab03d27311f6c5b0bddbe3e6a416d28ea863121"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 32160,
+        "sha256": null
+      },
+      {
+        "rfilename": "sentencepiece.bpe.model",
+        "size": 5069051,
+        "sha256": "cfc8146abe2a0488e9e2a0c56de7952f7c11ab059eca145a0a727afce0db2865"
+      },
+      {
+        "rfilename": "special_tokens_map.json",
+        "size": 1015,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer.json",
+        "size": 17082799,
+        "sha256": "249df0778f236f6ece390de0de746838ef25b9d6954b68c2ee71249e0a9d8fd4"
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 1259,
+        "sha256": null
+      }
+    ]
+  },
+  {
+    "repo": "OpenVINO/whisper-base.en-fp16-ov",
+    "description": "Speech recognition  /  FP16",
+    "rev": "51c73092da9828e752decacb460aada348527803",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "added_tokens.json",
+        "size": 34604,
+        "sha256": null
+      },
+      {
+        "rfilename": "config.json",
+        "size": 1272,
+        "sha256": null
+      },
+      {
+        "rfilename": "generation_config.json",
+        "size": 1526,
+        "sha256": null
+      },
+      {
+        "rfilename": "merges.txt",
+        "size": 456318,
+        "sha256": null
+      },
+      {
+        "rfilename": "normalizer.json",
+        "size": 52666,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_decoder_model.bin",
+        "size": 104005788,
+        "sha256": "5847fe5e4a0e0898d3860fc8f7aa7583f50a6d3f56a614ba7812da3bb033a30d"
+      },
+      {
+        "rfilename": "openvino_decoder_model.xml",
+        "size": 496004,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 749930,
+        "sha256": "7045e2ab69c216fa4ef1d129fcce4d36bcf5583f01b823279278b52626238e0c"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 9699,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_encoder_model.bin",
+        "size": 41181290,
+        "sha256": "aefdc1665bf410d6c668d49d0e9440016a7e12a4e13234700ab982bf6a34c1ce"
+      },
+      {
+        "rfilename": "openvino_encoder_model.xml",
+        "size": 241299,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 1926439,
+        "sha256": "8c9def49b61ff1cdd929b1c4b035e6714f69157587ada9cbb61cb15d6248ea2b"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 27011,
+        "sha256": null
+      },
+      {
+        "rfilename": "preprocessor_config.json",
+        "size": 356,
+        "sha256": null
+      },
+      {
+        "rfilename": "special_tokens_map.json",
+        "size": 2173,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer.json",
+        "size": 3855707,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 282692,
+        "sha256": null
+      },
+      {
+        "rfilename": "vocab.json",
+        "size": 798156,
+        "sha256": null
+      }
+    ]
+  },
+  {
+    "repo": "OpenVINO/whisper-small-fp16-ov",
+    "description": "Speech recognition  /  FP16",
+    "rev": "2410d022171ca8a97343182f88eec8807a324db9",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "added_tokens.json",
+        "size": 34604,
+        "sha256": null
+      },
+      {
+        "rfilename": "config.json",
+        "size": 1325,
+        "sha256": null
+      },
+      {
+        "rfilename": "generation_config.json",
+        "size": 3841,
+        "sha256": null
+      },
+      {
+        "rfilename": "merges.txt",
+        "size": 493869,
+        "sha256": null
+      },
+      {
+        "rfilename": "normalizer.json",
+        "size": 52666,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_decoder_model.bin",
+        "size": 307161756,
+        "sha256": "31ce50290e94bf7d59e9011514cc62fc8d24621026a1aba9982c02a8ba217e29"
+      },
+      {
+        "rfilename": "openvino_decoder_model.xml",
+        "size": 960207,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 736181,
+        "sha256": "2542d1fe6c4c5d838e7b7c61b24996b94ae0cb54e64ff6dbaab2b9dd5ddd7ca0"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 9699,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_encoder_model.bin",
+        "size": 176308330,
+        "sha256": "771c2f08bc68f51d19d0c1e5ce13111ed9828a7e475df98eddb4043dd756f3f2"
+      },
+      {
+        "rfilename": "openvino_encoder_model.xml",
+        "size": 469182,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 1898933,
+        "sha256": "846f3c65f7a71f120fce7aaaf41b342f0767eb13e3c4e7c2a54f1d49b5c38fda"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 27011,
+        "sha256": null
+      },
+      {
+        "rfilename": "preprocessor_config.json",
+        "size": 356,
+        "sha256": null
+      },
+      {
+        "rfilename": "special_tokens_map.json",
+        "size": 2194,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer.json",
+        "size": 3930494,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 282713,
+        "sha256": null
+      },
+      {
+        "rfilename": "vocab.json",
+        "size": 835550,
+        "sha256": null
+      }
+    ]
+  },
+  {
+    "repo": "OpenVINO/whisper-tiny-fp16-ov",
+    "description": "Speech recognition  /  FP16",
+    "rev": "44662d68573bd732e50fc295d1c1ec47e77f67df",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "added_tokens.json",
+        "size": 34604,
+        "sha256": null
+      },
+      {
+        "rfilename": "config.json",
+        "size": 1320,
+        "sha256": null
+      },
+      {
+        "rfilename": "generation_config.json",
+        "size": 3742,
+        "sha256": null
+      },
+      {
+        "rfilename": "merges.txt",
+        "size": 493869,
+        "sha256": null
+      },
+      {
+        "rfilename": "normalizer.json",
+        "size": 52666,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_decoder_model.bin",
+        "size": 59104668,
+        "sha256": "c396b01cec40fe6873d7aa5a367ab8204175207cef4cb829027285f6200e69cb"
+      },
+      {
+        "rfilename": "openvino_decoder_model.xml",
+        "size": 342799,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 736181,
+        "sha256": "2542d1fe6c4c5d838e7b7c61b24996b94ae0cb54e64ff6dbaab2b9dd5ddd7ca0"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 9699,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_encoder_model.bin",
+        "size": 16416874,
+        "sha256": "3a5370a29ae8c03c1ec604414c2fafed0469ad7ff85a62c88e368ab7e1be6eb6"
+      },
+      {
+        "rfilename": "openvino_encoder_model.xml",
+        "size": 165493,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 1898933,
+        "sha256": "846f3c65f7a71f120fce7aaaf41b342f0767eb13e3c4e7c2a54f1d49b5c38fda"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 27011,
+        "sha256": null
+      },
+      {
+        "rfilename": "preprocessor_config.json",
+        "size": 356,
+        "sha256": null
+      },
+      {
+        "rfilename": "special_tokens_map.json",
+        "size": 2194,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer.json",
+        "size": 3930494,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 282713,
+        "sha256": null
+      },
+      {
+        "rfilename": "vocab.json",
+        "size": 835550,
+        "sha256": null
+      }
+    ]
+  },
+  {
+    "repo": "Qwen/Qwen2.5-0.5B-Instruct-GGUF",
+    "description": "Chat  /  GGUF",
+    "rev": "9217f5db79a29953eb74d5343926648285ec7e67",
+    "choice": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+    "vram_mib": 782,
+    "files": [
+      {
+        "rfilename": "qwen2.5-0.5b-instruct-q4_k_m.gguf",
+        "size": 491400032,
+        "sha256": "74a4da8c9fdbcd15bd1f6d01d621410d31c6fc00986f5eb687824e7b93d7a9db"
+      }
+    ]
+  },
+  {
+    "repo": "Qwen/Qwen2.5-1.5B-Instruct-GGUF",
+    "description": "Chat  /  GGUF",
+    "rev": "91cad51170dc346986eccefdc2dd33a9da36ead9",
+    "choice": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+    "vram_mib": 1474,
+    "files": [
+      {
+        "rfilename": "qwen2.5-1.5b-instruct-q4_k_m.gguf",
+        "size": 1117320736,
+        "sha256": "6a1a2eb6d15622bf3c96857206351ba97e1af16c30d7a74ee38970e434e9407e"
+      }
+    ]
+  },
+  {
+    "repo": "Qwen/Qwen2.5-3B-Instruct-GGUF",
+    "description": "Chat  /  GGUF",
+    "rev": "7dabda4d13d513e3e842b20f0d435c732f172cbe",
+    "choice": "qwen2.5-3b-instruct-q4_k_m.gguf",
+    "vram_mib": 2442,
+    "files": [
+      {
+        "rfilename": "qwen2.5-3b-instruct-q4_k_m.gguf",
+        "size": 2104932768,
+        "sha256": "626b4a6678b86442240e33df819e00132d3ba7dddfe1cdc4fbb18e0a9615c62d"
+      }
+    ]
+  },
+  {
+    "repo": "Qwen/Qwen2.5-7B-Instruct-GGUF",
+    "description": "Chat  /  GGUF",
+    "rev": "bb5d59e06d9551d752d08b292a50eb208b07ab1f",
+    "choice": "qwen2.5-7b-instruct-q3_k_m.gguf",
+    "vram_mib": 4183,
+    "files": [
+      {
+        "rfilename": "qwen2.5-7b-instruct-q3_k_m.gguf",
+        "size": 3808391072,
+        "sha256": "a96b16179dc6cc9afdf0cf7a96a80c199cbd00b9be207c3465be21cb721cca5e"
+      }
+    ]
+  },
+  {
+    "repo": "Qwen/Qwen2.5-Coder-7B-Instruct-GGUF",
+    "description": "Chat  /  GGUF",
+    "rev": "13fb94bfda8c8cf22497dc57b78f391a9acb426a",
+    "choice": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+    "vram_mib": 4949,
+    "files": [
+      {
+        "rfilename": "qwen2.5-coder-7b-instruct-q4_k_m.gguf",
+        "size": 4683073536,
+        "sha256": "509287f78cb4d4cf6b3843734733b914b2c158e43e22a7f4bf5e963800894d3c"
+      }
+    ]
+  },
+  {
+    "repo": "bartowski/DeepSeek-R1-Distill-Qwen-1.5B-GGUF",
+    "description": "Chat  /  GGUF",
+    "rev": "9cc28b17e86fa2415fcb070f8ee5ec27c965aa61",
+    "choice": "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf",
+    "vram_mib": 1474,
+    "files": [
+      {
+        "rfilename": "DeepSeek-R1-Distill-Qwen-1.5B-Q4_K_M.gguf",
+        "size": 1117320800,
+        "sha256": "1741e5b2d062b07acf048bf0d2c514dadf2a48f94e2b4aa0cfe069af3838ee2f"
+      }
+    ]
+  },
+  {
+    "repo": "bartowski/Llama-3.2-1B-Instruct-GGUF",
+    "description": "Chat  /  GGUF",
+    "rev": "067b946cf014b7c697f3654f621d577a3e3afd1c",
+    "choice": "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+    "vram_mib": 1292,
+    "files": [
+      {
+        "rfilename": "Llama-3.2-1B-Instruct-Q4_K_M.gguf",
+        "size": 807694464,
+        "sha256": "6f85a640a97cf2bf5b8e764087b1e83da0fdb51d7c9fab7d0fece9385611df83"
+      }
+    ]
+  },
+  {
+    "repo": "bartowski/Llama-3.2-3B-Instruct-GGUF",
+    "description": "Chat  /  GGUF",
+    "rev": "5ab33fa94d1d04e903623ae72c95d1696f09f9e8",
+    "choice": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+    "vram_mib": 3096,
+    "files": [
+      {
+        "rfilename": "Llama-3.2-3B-Instruct-Q4_K_M.gguf",
+        "size": 2019377696,
+        "sha256": "6c1a2b41161032677be168d354123594c0e6e67d2b9227c84f296ad037c728ff"
+      }
+    ]
+  },
+  {
+    "repo": "bartowski/Mistral-7B-Instruct-v0.3-GGUF",
+    "description": "Chat  /  GGUF",
+    "rev": "61fd4167fff3ab01ee1cfe0da183fa27a944db48",
+    "choice": "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf",
+    "vram_mib": 5245,
+    "files": [
+      {
+        "rfilename": "Mistral-7B-Instruct-v0.3-Q4_K_M.gguf",
+        "size": 4372812000,
+        "sha256": "1270d22c0fbb3d092fb725d4d96c457b7b687a5f5a715abe1e818da303e562b6"
+      }
+    ]
+  },
+  {
+    "repo": "bartowski/SmolLM2-1.7B-Instruct-GGUF",
+    "description": "Chat  /  GGUF",
+    "rev": "1f03464768bfcc0319fc50da8ff5fb20b6417ba2",
+    "choice": "SmolLM2-1.7B-Instruct-Q4_K_M.gguf",
+    "vram_mib": 2661,
+    "files": [
+      {
+        "rfilename": "SmolLM2-1.7B-Instruct-Q4_K_M.gguf",
+        "size": 1055609824,
+        "sha256": "77665ea4815999596525c636fbeb56ba8b080b46ae85efef4f0d986a139834d7"
+      }
+    ]
+  },
+  {
+    "repo": "bartowski/SmolLM2-135M-Instruct-GGUF",
+    "description": "Chat  /  GGUF  /  Try Q8_0 on CPU",
+    "rev": "09816acd5d99df7be770d85ea30822623dab342c",
+    "choice": "SmolLM2-135M-Instruct-Q4_K_M.gguf",
+    "vram_mib": 386,
+    "files": [
+      {
+        "rfilename": "SmolLM2-135M-Instruct-Q4_K_M.gguf",
+        "size": 105454432,
+        "sha256": "2e8040ceae7815abe0dcb3540b9995eaa1fa0d2ca9e797d0a635ae4433c68c2d"
+      }
+    ]
+  },
+  {
+    "repo": "bartowski/SmolLM2-360M-Instruct-GGUF",
+    "description": "Chat  /  GGUF",
+    "rev": "7be6f65f1db715fe5dc5a4634c0d459b4eed42ec",
+    "choice": "SmolLM2-360M-Instruct-Q4_K_M.gguf",
+    "vram_mib": 689,
+    "files": [
+      {
+        "rfilename": "SmolLM2-360M-Instruct-Q4_K_M.gguf",
+        "size": 270590880,
+        "sha256": "2fa3f013dcdd7b99f9b237717fa0b12d75bbb89984cc1274be1471a465bac9c2"
+      }
+    ]
+  },
+  {
+    "repo": "OpenVINO/LFM2.5-1.2B-Instruct-int4-gq-ov",
+    "description": "Chat  /  INT4",
+    "rev": "dd87f45890fa1a06efae5c69a6770deb5749ec5a",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "chat_template.jinja",
+        "size": 1783,
+        "sha256": null
+      },
+      {
+        "rfilename": "config.json",
+        "size": 1310,
+        "sha256": null
+      },
+      {
+        "rfilename": "generation_config.json",
+        "size": 131,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_config.json",
+        "size": 526,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 911404,
+        "sha256": "0243fb0c085739bf70996807c17c881894cb4f06b7a03053df733bc908c3b29d"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 10108,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_model.bin",
+        "size": 668995080,
+        "sha256": "b9ebede671244296d572ecc86e48f5f9ac6af59aa7fffed97c60a2a7d749101e"
+      },
+      {
+        "rfilename": "openvino_model.xml",
+        "size": 1362543,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 2339653,
+        "sha256": "03b29a33adfcc3fa643ba9ddfb2d1ad51dd58975f791bf171b30e0cf04d48763"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 28533,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer.json",
+        "size": 4733389,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 489,
+        "sha256": null
+      }
+    ]
+  },
+  {
+    "repo": "OpenVINO/bge-base-en-v1.5-int8-ov",
+    "description": "Embeddings  /  INT8",
+    "rev": "9a76c2f2cf23bb2fd4a20469a5170cb7ebe0d5d2",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "config.json",
+        "size": 695,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_config.json",
+        "size": 568,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 458274,
+        "sha256": "ba8a6127e4baf88e4a09972abab379257afabb43d238d6c2702ab77549822c08"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 12254,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_model.bin",
+        "size": 109601844,
+        "sha256": "6ef31c33031a015c23df2e68f6431502939e93bcacc49c7ea0817462a499d5d3"
+      },
+      {
+        "rfilename": "openvino_model.xml",
+        "size": 593411,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 445537,
+        "sha256": "c9b696926bcd40eb379ec0fc07339da0a8776d845addc683ef34b7d697994a82"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 30104,
+        "sha256": null
+      },
+      {
+        "rfilename": "special_tokens_map.json",
+        "size": 695,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer.json",
+        "size": 711396,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 1272,
+        "sha256": null
+      },
+      {
+        "rfilename": "vocab.txt",
+        "size": 231508,
+        "sha256": null
+      }
+    ]
+  },
+  {
+    "repo": "OpenVINO/whisper-base-fp16-ov",
+    "description": "Speech recognition",
+    "rev": "84fbe975a79a8c996fd32c036558f29e2db6670f",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "added_tokens.json",
+        "size": 34604,
+        "sha256": null
+      },
+      {
+        "rfilename": "config.json",
+        "size": 1320,
+        "sha256": null
+      },
+      {
+        "rfilename": "generation_config.json",
+        "size": 3802,
+        "sha256": null
+      },
+      {
+        "rfilename": "merges.txt",
+        "size": 493869,
+        "sha256": null
+      },
+      {
+        "rfilename": "normalizer.json",
+        "size": 52666,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_decoder_model.bin",
+        "size": 104006812,
+        "sha256": "36f67da0ba9327bf817a258855bf696ad01cbf899268bc6c06f7e10c448f0427"
+      },
+      {
+        "rfilename": "openvino_decoder_model.xml",
+        "size": 496004,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 736181,
+        "sha256": "2542d1fe6c4c5d838e7b7c61b24996b94ae0cb54e64ff6dbaab2b9dd5ddd7ca0"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 9699,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_encoder_model.bin",
+        "size": 41181290,
+        "sha256": "9ee2fa771d004d1af47ffc7da0909f2025d43b7df05e5c92532d959b9c2db234"
+      },
+      {
+        "rfilename": "openvino_encoder_model.xml",
+        "size": 241299,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 1898933,
+        "sha256": "846f3c65f7a71f120fce7aaaf41b342f0767eb13e3c4e7c2a54f1d49b5c38fda"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 27011,
+        "sha256": null
+      },
+      {
+        "rfilename": "preprocessor_config.json",
+        "size": 356,
+        "sha256": null
+      },
+      {
+        "rfilename": "special_tokens_map.json",
+        "size": 2194,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer.json",
+        "size": 3930494,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 282713,
+        "sha256": null
+      },
+      {
+        "rfilename": "vocab.json",
+        "size": 835550,
+        "sha256": null
+      }
+    ]
+  },
+  {
+    "repo": "webml/yolov8n",
+    "description": "Object detection  /  ONNX",
+    "rev": "85bc8d7ab30d4065a41909d756c42819b67b4388",
+    "choice": "onnx/yolov8n.onnx",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "onnx/yolov8n.onnx",
+        "size": 12823574,
+        "sha256": "190ba5f1e61411a001683e349d6b2cdb0804c0dc67a5e34cd8ff6fd00ee54b4d"
+      }
+    ]
+  },
+  {
+    "repo": "llmware/speech-t5-tts-ov",
+    "description": "Speech synthesis  /  CPU recommended",
+    "rev": "b5b56bd191c5d386c8369a6c94078cd950df9057",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "added_tokens.json",
+        "size": 44,
+        "sha256": null
+      },
+      {
+        "rfilename": "config.json",
+        "size": 2148,
+        "sha256": null
+      },
+      {
+        "rfilename": "generation_config.json",
+        "size": 194,
+        "sha256": null
+      },
+      {
+        "rfilename": "hash_record_sha256.json",
+        "size": 1292,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_decoder_model.bin",
+        "size": 238175084,
+        "sha256": "4ef7ec83da8cbd071694df76dd432dc7293a376990504e6ab14d0aeb867b1376"
+      },
+      {
+        "rfilename": "openvino_decoder_model.xml",
+        "size": 487565,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 238520,
+        "sha256": "b7e523a020fcd210e6f4f2349b37371c2b315f8e7f7f691be547a4109b6fe2d4"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 4511,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_encoder_model.bin",
+        "size": 342398248,
+        "sha256": "3afa2d6a7a5689a3484a23bd4865d341a623fa5b179daec1af16389850c947ac"
+      },
+      {
+        "rfilename": "openvino_encoder_model.xml",
+        "size": 585510,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_postnet.bin",
+        "size": 4755828,
+        "sha256": "efbf9ebdcfd6db466709837f69b09b1d5d07166e3105250d553e5d543f475e95"
+      },
+      {
+        "rfilename": "openvino_postnet.xml",
+        "size": 19657,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 238556,
+        "sha256": "b50bf1d7b766607fa8b7ba49d1ff0712f1c11eb11308ca124a9d10dd7c6fe985"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 11510,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_vocoder.bin",
+        "size": 50625700,
+        "sha256": "47aa4c2ecc62f865967098906d99a250ac86aa443fcd84eb5dc785809059ace8"
+      },
+      {
+        "rfilename": "openvino_vocoder.xml",
+        "size": 249599,
+        "sha256": null
+      },
+      {
+        "rfilename": "preprocessor_config.json",
+        "size": 477,
+        "sha256": null
+      },
+      {
+        "rfilename": "special_tokens_map.json",
+        "size": 247,
+        "sha256": null
+      },
+      {
+        "rfilename": "spm_char.model",
+        "size": 238473,
+        "sha256": "7fcc48f3e225f627b1641db410ceb0c8649bd2b0c982e150b03f8be3728ab560"
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 1453,
+        "sha256": null
+      }
+    ]
+  },
+  {
+    "repo": "OpenVINO/stable-diffusion-v1-5-int8-ov",
+    "description": "Image generation  /  Experimental",
+    "rev": "cb4df51ea6b332962d8df636d6a4e0209c2f51e9",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "feature_extractor/preprocessor_config.json",
+        "size": 466,
+        "sha256": null
+      },
+      {
+        "rfilename": "model_index.json",
+        "size": 687,
+        "sha256": null
+      },
+      {
+        "rfilename": "safety_checker/config.json",
+        "size": 1184,
+        "sha256": null
+      },
+      {
+        "rfilename": "scheduler/scheduler_config.json",
+        "size": 374,
+        "sha256": null
+      },
+      {
+        "rfilename": "text_encoder/config.json",
+        "size": 595,
+        "sha256": null
+      },
+      {
+        "rfilename": "text_encoder/openvino_model.bin",
+        "size": 123822587,
+        "sha256": "65299bf60ccc350a3919bbd693725ba9f16dd115658197b928f6b50f4df161d1"
+      },
+      {
+        "rfilename": "text_encoder/openvino_model.xml",
+        "size": 615260,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer/merges.txt",
+        "size": 524619,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer/openvino_detokenizer.bin",
+        "size": 814350,
+        "sha256": "5e05ed5e17ed8cc21521c1df2297b85ff2d6f192680b00c4ac8584ba67818100"
+      },
+      {
+        "rfilename": "tokenizer/openvino_detokenizer.xml",
+        "size": 9770,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer/openvino_tokenizer.bin",
+        "size": 2014438,
+        "sha256": "0d7949bff05f99213d195db01a0d9f4c0cb5312150367f2b6af4c0f70744faac"
+      },
+      {
+        "rfilename": "tokenizer/openvino_tokenizer.xml",
+        "size": 29155,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer/special_tokens_map.json",
+        "size": 472,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer/tokenizer_config.json",
+        "size": 735,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer/vocab.json",
+        "size": 1059962,
+        "sha256": null
+      },
+      {
+        "rfilename": "unet/config.json",
+        "size": 1949,
+        "sha256": null
+      },
+      {
+        "rfilename": "unet/openvino_model.bin",
+        "size": 861808808,
+        "sha256": "f2c20531ea99188b98bbede43847a7fe3293b4f0fd6f7339ce605b0e531e42db"
+      },
+      {
+        "rfilename": "unet/openvino_model.xml",
+        "size": 2333494,
+        "sha256": null
+      },
+      {
+        "rfilename": "vae_decoder/config.json",
+        "size": 933,
+        "sha256": null
+      },
+      {
+        "rfilename": "vae_decoder/openvino_model.bin",
+        "size": 49647853,
+        "sha256": "db78b330445f1b75af5f3640909125e4514e2b1c0d4acac020b13e5a2a09b155"
+      },
+      {
+        "rfilename": "vae_decoder/openvino_model.xml",
+        "size": 324540,
+        "sha256": null
+      },
+      {
+        "rfilename": "vae_encoder/config.json",
+        "size": 933,
+        "sha256": null
+      },
+      {
+        "rfilename": "vae_encoder/openvino_model.bin",
+        "size": 34282956,
+        "sha256": "6124596221646a09931b4c18ac39ad4bf7c0b903a13ec63a24eda1d48c74fc37"
+      },
+      {
+        "rfilename": "vae_encoder/openvino_model.xml",
+        "size": 253640,
+        "sha256": null
+      }
+    ]
+  },
+  {
+    "repo": "OpenVINO/Qwen3-VL-2B-Instruct-int4-ov",
+    "description": "Visual chat  /  Experimental",
+    "rev": "f7fb2837b4729a3d322bf33eb285872511d6cd08",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "chat_template.jinja",
+        "size": 5292,
+        "sha256": null
+      },
+      {
+        "rfilename": "config.json",
+        "size": 1577,
+        "sha256": null
+      },
+      {
+        "rfilename": "generation_config.json",
+        "size": 241,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_config.json",
+        "size": 1167,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 2189717,
+        "sha256": "d73093f72c80ebcaffb76a192727170ecd3c6a06c4df52df0e76b3f70ad9d7f7"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 12878,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_language_model.bin",
+        "size": 1044285185,
+        "sha256": "ba201ba015461156b2a07e8656f347f4fbb4ead5eca41e0f8718a62a22b240f6"
+      },
+      {
+        "rfilename": "openvino_language_model.xml",
+        "size": 3055548,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_text_embeddings_model.bin",
+        "size": 311468804,
+        "sha256": "a045cc9803e22ac5670d676cf8370990833b6fb8e836f9549c8d619ed0be0341"
+      },
+      {
+        "rfilename": "openvino_text_embeddings_model.xml",
+        "size": 5900,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 5588835,
+        "sha256": "848cd7736cafdcb60929698e161289e904fcdc1a3bdb8c031a354fa4811ea743"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 29872,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_vision_embeddings_merger_model.bin",
+        "size": 404136100,
+        "sha256": "4a7f8efefb1ff47ac9872df237a61bacb39a8da0cf02a63440b68bed1211748e"
+      },
+      {
+        "rfilename": "openvino_vision_embeddings_merger_model.xml",
+        "size": 1219291,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_vision_embeddings_model.bin",
+        "size": 1579064,
+        "sha256": "be86e59e7c76bd9ddd9d2e66d42ffe4718fc880e69d6e082e4977acbad203bc5"
+      },
+      {
+        "rfilename": "openvino_vision_embeddings_model.xml",
+        "size": 8639,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_vision_embeddings_pos_model.bin",
+        "size": 2363908,
+        "sha256": "3b02afaa8807e3672aefb76d3fdbab09a1a6d38908b5b26d0faa1750c7cacab0"
+      },
+      {
+        "rfilename": "openvino_vision_embeddings_pos_model.xml",
+        "size": 5871,
+        "sha256": null
+      },
+      {
+        "rfilename": "preprocessor_config.json",
+        "size": 482,
+        "sha256": null
+      },
+      {
+        "rfilename": "processor_config.json",
+        "size": 1300,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer.json",
+        "size": 11422650,
+        "sha256": "be75606093db2094d7cd20f3c2f385c212750648bd6ea4fb2bf507a6a4c55506"
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 706,
+        "sha256": null
+      }
+    ]
+  }
+]

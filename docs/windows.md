@@ -7,12 +7,12 @@
 ## Start here
 
 1. Use Windows 11 x64 with current graphics drivers. For NPU workloads, install the Intel AI Boost driver from your device vendor. The NVIDIA path needs a compatible NVIDIA driver. CPU mode works without either accelerator.
-2. For a setup build, verify the supplied SHA-256 and run `Nexus-<version>-Windows-x64-Setup.exe`. Select the installation folder and optional desktop shortcut. Launch Nexus from Start. The installer places the engine and OpenVINO runtime under the application folder. Windows Settings can uninstall the application without deleting your model library. The older beta.1 uses the portable layout and unpacks on first use. Both layouts keep user data in `%LOCALAPPDATA%\Nexus` by default.
-3. Open **Models**. Start with BGE for a small embedding test or LFM2.5 for chat. Choose **View files**, review the license and download a ready package. For a local GenAI export use **Import folder**. For an ONNX graph, an IR XML with its matching BIN or a GGUF file use **Import file**.
+2. Verify the supplied SHA-256 and run `Nexus-<version>-Windows-x64-WebSetup.exe`. Allow 4 GB of temporary space. During setup, the wizard downloads verified OpenVINO packages from PyPI and llama.cpp from GitHub. A working NVIDIA device selects the CUDA build (about 780 MB total). Other systems use the CPU build (about 142 MB total). Updates reuse files that match the bundled SHA-256 manifest. If a download fails, check the connection and click Retry. The existing installation stays in place during download. The optional offline build is named `Nexus-<version>-Windows-x64-Setup.exe`. Select the installation folder and optional desktop shortcut. Launch Nexus from Start. The installer places the engine and OpenVINO runtime under the application folder. Windows Settings can uninstall the application without deleting your model library. The older beta.1 uses the portable layout and unpacks on first use. Both layouts keep user data in `%LOCALAPPDATA%\Nexus` by default.
+3. Open **Models**. Start with BGE for a small embedding test or LFM2.5 for chat. Choose **View files**, review the license and download a ready package. New registrations are limited to the catalog. Existing library entries are preserved.
 4. Choose a unique ID, task, backend and idle time. Save the model and press **Load**. The first compilation can take several minutes. Use **Try** to run a loaded model. Image generation, speech, detection, embeddings and tensor results can be saved to a file. For text chat, select a model in **Chat**, send a message and use **Stop** to cancel decoding.
 5. **Unload** frees one model and preserves the files. Other models stay available. To change settings unload the model and choose **Edit**. Automatic unloading can be disabled or set to 5, 15 or 30 minutes. A sleeping model wakes on the next request. A manually unloaded model needs an explicit load.
 
-The public Hugging Face search also accepts `owner/model@revision` for a tag or commit. The downloader pins the resolved revision, checks sizes and advertised LFS SHA-256 digests and stages downloads before installation. Only load trusted models. Review the model card before downloading. A file extension or catalog entry alone cannot guarantee that a graph will compile on your driver. Check the task before saving. Raw checkpoint repositories can require separate conversion. This application does not run remote repository code or convert models.
+Search is limited to the bundled catalog. The downloader pins each approved revision, checks sizes and advertised LFS SHA-256 digests and stages downloads before installation. Only load trusted models. Review the model card before downloading. A file extension or catalog entry alone cannot guarantee that a graph will compile on your driver. Check the task before saving. Raw checkpoint repositories can require separate conversion. This application does not run remote repository code or convert models.
 
 ## Execution and metrics
 
@@ -131,12 +131,14 @@ $crt = Join-Path $env:VCToolsRedistDir "x64\Microsoft.VC143.CRT"
 & $python packaging/windows/installer.py target/x86_64-pc-windows-msvc/release/nexus.exe runtime.zip dist
 ```
 
+The online builder uses the pinned versions in `wheels.json`, `online_plan.py` and `llama_runtime.py`. Supply `--llama-cache PATH` to reuse verified build archives. Use `--offline` for a self-contained CUDA installer. The online installer can be tested with `/S /LAYOUT /D=C:\Temp\NexusTest` in an empty directory. This skips registry changes, shortcuts and uninstaller creation. Keep the destination argument last.
+
 The installer expects an unmodified Cargo executable and a runtime ZIP including the Rust license index. The installed application reads `runtime/python.exe` from its installation directory. For development, set `NEXUS_PYTHON` to a trusted interpreter. The legacy portable packager remains available for older deployments.
 
 To exercise the installer on a clean disposable Windows account, run the following command with a trusted local build. This installs twice into an isolated path, checks the registered model, probes devices, uninstalls and verifies user data retention.
 
 ```powershell
-py -3.12 packaging/windows/check_setup.py dist/Nexus-0.3.0-beta.2-Windows-x64-Setup.exe C:\fixtures\SmolLM2.gguf
+py -3.12 packaging/windows/check_setup.py dist/Nexus-0.3.0-beta.2-Windows-x64-WebSetup.exe C:\fixtures\SmolLM2.gguf
 ```
 
 ## Voice chat

@@ -1,7 +1,13 @@
-﻿Unicode True
+Unicode True
 !include "MUI2.nsh"
 !include "x64.nsh"
 !include "LogicLib.nsh"
+!include "FileFunc.nsh"
+Var Layout
+!ifdef WEB_SETUP
+  ShowInstDetails show
+  !define MUI_WELCOMEPAGE_TEXT "$(WebWelcome)"
+!endif
 !define REGKEY "Software\Microsoft\Windows\CurrentVersion\Uninstall\Nexus"
 Name "Nexus ${VERSION}"
 OutFile "NexusWizard.exe"
@@ -31,13 +37,25 @@ LangString WrongDir ${LANG_ENGLISH} "Select an empty directory or the existing N
 LangString WrongDir ${LANG_TURKISH} "Boş bir klasör veya mevcut Nexus kurulum klasörünü seçin."
 LangString BusyApp ${LANG_ENGLISH} "Close Nexus and its local server or MCP clients, then click Retry. No files have been changed."
 LangString BusyApp ${LANG_TURKISH} "Nexus uygulamasını, yerel sunucuyu ve Nexus kullanan MCP istemcilerini kapatıp Yeniden Dene seçeneğini seçin. Henüz hiçbir dosya değiştirilmedi."
+!ifdef WEB_SETUP
+LangString WebWelcome ${LANG_ENGLISH} "Nexus downloads and verifies llama.cpp and OpenVINO during setup. Allow about 780 MB with NVIDIA CUDA or 142 MB on CPU. Matching files are reused on upgrades. Keep 4 GB free for setup."
+LangString WebWelcome ${LANG_TURKISH} "Nexus kurulum sırasında llama.cpp ve OpenVINO bileşenlerini indirip doğrular. NVIDIA CUDA ile yaklaşık 780 MB, CPU ile 142 MB indirilir. Güncellemelerde aynı dosyalar tekrar indirilmez. Kurulum için 4 GB boş alan ayırın."
+LangString WebError ${LANG_ENGLISH} "Component setup failed. Check the details, internet connection, free space and whether Nexus is closed. Retry?"
+LangString WebError ${LANG_TURKISH} "Bileşenler kurulamadı. Ayrıntıları, internet bağlantısını, boş alanı ve Nexus’un kapalı olduğunu kontrol edin. Tekrar denensin mi?"
+!endif
 Function .onInit
+  ${GetParameters} $R0
+  ClearErrors
+  ${GetOptions} $R0 "/LAYOUT" $R1
+  ${IfNot} ${Errors}
+    StrCpy $Layout "1"
+  ${EndIf}
   ${IfNot} ${RunningX64}
     MessageBox MB_ICONSTOP "Nexus requires Windows x64." /SD IDOK
     Abort
   ${EndIf}
 FunctionEnd
-Section "Nexus • CUDA + OpenVINO" Core
+Section "Nexus • llama.cpp + OpenVINO" Core
   SectionIn RO
   IfFileExists "$INSTDIR\nexus-installed.txt" ready
   IfFileExists "$INSTDIR\*.*" 0 ready
@@ -52,8 +70,31 @@ ready:
   ${EndIf}
   System::Call 'kernel32::CloseHandle(p r0)'
 install:
+!ifdef WEB_SETUP
+  AddSize 1150000
+  InitPluginsDir
+  SetOutPath "$PLUGINSDIR"
+  File "plan.json"
+  File "online_install.py"
+  SetOutPath "$PLUGINSDIR\core"
+  File /r "payload\*"
+  SetOutPath "$PLUGINSDIR"
+fetch:
+  nsExec::ExecToLog '"$PLUGINSDIR\core\runtime\python.exe" -I -B -u "$PLUGINSDIR\online_install.py" "$INSTDIR\."'
+  Pop $0
+  ${If} $0 != 0
+    MessageBox MB_RETRYCANCEL|MB_ICONEXCLAMATION "$(WebError)" /SD IDCANCEL IDRETRY fetch
+    SetErrorLevel 2
+    Abort
+  ${EndIf}
+  SetOutPath "$INSTDIR"
+!else
   SetOutPath "$INSTDIR"
   File /r "payload\*"
+!endif
+  ${If} $Layout == "1"
+    Return
+  ${EndIf}
   WriteUninstaller "$INSTDIR\Uninstall.exe"
   CreateShortcut "$SMPROGRAMS\Nexus.lnk" "$INSTDIR\nexus.exe"
   WriteRegStr HKCU "${REGKEY}" "DisplayName" "Nexus"
@@ -65,6 +106,9 @@ install:
   WriteRegDWORD HKCU "${REGKEY}" "NoRepair" 1
 SectionEnd
 Section /o "$(LinkName)" Desktop
+  ${If} $Layout == "1"
+    Return
+  ${EndIf}
   CreateShortcut "$DESKTOP\Nexus.lnk" "$INSTDIR\nexus.exe"
   WriteRegDWORD HKCU "${REGKEY}" "DesktopLink" 1
 SectionEnd

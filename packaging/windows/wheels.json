@@ -1,0 +1,37 @@
+[
+  [
+    "https://files.pythonhosted.org/packages/d1/71/b1ce51834c21020d189332979d38ba7350eb6cd7ca8c8ec424a663b0ca6f/numpy-2.5.5-cp312-cp312-win_amd64.whl",
+    "919eb420662b0b4ba34889df503f3d5329775b0c1d5f7e5f5af4fba8315b1e30",
+    12580189
+  ],
+  [
+    "https://files.pythonhosted.org/packages/ae/4f/8f8da7581d2e96dff8f372cc5fc452799a407789e7a0922abf4e702a2896/openvino-2026.5.1-23908-cp312-cp312-win_amd64.whl",
+    "4820625a8b4e1070738ada559b0007200e6942fd73694102cef897397a1aa969",
+    87603817
+  ],
+  [
+    "https://files.pythonhosted.org/packages/6a/2b/6ed6f2cddefbd40cce2ca36fa7bf6ba2f9f505116ce26c2e7f6087b71cee/openvino_genai-2026.5.1.0-2906-cp312-cp312-win_amd64.whl",
+    "d13075bbe54acee19f07a4349ba60b9146f467a51851f5f34285667b7a0b16fd",
+    4601968
+  ],
+  [
+    "https://files.pythonhosted.org/packages/ce/1b/9d0d1df4de2a1980a79568a7f2609a75c905112b6af3bd184ae5e548696e/openvino_telemetry-2026.5.1-py3-none-any.whl",
+    "84f5bebf40a70fd442c78fdd7b2c62087cee05594610c538c85917819a6a65cf",
+    28071
+  ],
+  [
+    "https://files.pythonhosted.org/packages/72/e0/053b9e6fc9a1f29386729162c4779f867c866863f416de43d8dd565b97b0/openvino_tokenizers-2026.5.1.0-py3-none-win_amd64.whl",
+    "882d5d4a399a6ab72a8b7c5c0d1afacb4ef59d9d6797e27f86219a628e9947e7",
+    1561115
+  ],
+  [
+    "https://files.pythonhosted.org/packages/ba/7b/5504f91c9c2733f693d7759e50ede5d27119d4da7e5836c46d3b5ff81d56/packaging-26.4-py3-none-any.whl",
+    "81383611a09c1bc0b08b76e0fd5829d7c6824c65b27a6aee339da133f4233ea2",
+    140049
+  ],
+  [
+    "https://files.pythonhosted.org/packages/ff/cd/73a79ecdc822076002eb24b5e1e4a530b0bb5310fcb6d239abbec877110b/pillow-13.0.0-cp312-cp312-win_amd64.whl",
+    "ff3fe9eb621fbb9db4c4be33ab946f6bac5f98ab50ca8d3260503653656c961b",
+    7272166
+  ]
+]

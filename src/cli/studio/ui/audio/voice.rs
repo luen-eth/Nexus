@@ -541,7 +541,7 @@ fn npu_conversation() -> Result<()> {
             "NPU"
         }
         .into();
-        db.register(s)?;
+        db.fixture(s)?;
     }
     for (lang, sentence) in [
         ("tr", "Türkiye'nin başkenti neresidir?"),

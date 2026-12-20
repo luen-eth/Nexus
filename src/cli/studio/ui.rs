@@ -489,9 +489,9 @@ enum Event {
     Status(String),
     Discovery(u64, Result<Discovery, String>),
     Audio(Result<String, String>),
-    Imported(Spec),
+    Imported(hub::Installed),
     Token(String),
-    Answer(String),
+    Answer(String, Option<f64>),
     Stopped(String),
 }
 struct App {
@@ -516,7 +516,10 @@ struct App {
     edit: Option<Spec>,
     trial: Option<(Arc<Slot>, String, Option<PathBuf>)>,
     selection: String,
-    messages: Vec<(String, String)>,
+    messages: Vec<(String, String, Option<f64>)>,
+    installed: Option<hub::Installed>,
+    #[cfg(windows)]
+    estimates: llama::Estimates,
     input: String,
     busy: bool,
     cancel: Arc<AtomicBool>,
@@ -560,6 +563,9 @@ impl App {
             trial: None,
             selection: String::new(),
             messages: vec![],
+            installed: None,
+            #[cfg(windows)]
+            estimates: Default::default(),
             input: String::new(),
             busy: false,
             cancel: Arc::new(AtomicBool::new(false)),
@@ -750,7 +756,7 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.label(
                         Text::new(if all {
-                            "Import a model or browse the catalog below"
+                            "Choose a model from the catalog below"
                         } else {
                             "No models loaded"
                         })
@@ -821,6 +827,7 @@ impl App {
                                 if v.task == Task::Chat {
                                     if !self.busy {
                                         self.tab = 1;
+
                                         self.selection = v.id.clone();
                                         self.messages.clear();
                                     }
@@ -844,11 +851,19 @@ impl App {
                                 self.manage(slot.clone(), true)
                             }
                             if ui.button("Edit").clicked() {
+                                self.installed = None;
                                 self.edit = Some(v.clone());
                             }
                         }
                     });
                 });
+                #[cfg(windows)]
+                if all && v.gguf() {
+                    label(
+                        ui,
+                        format!("Context {}  •  {}", v.window(), self.estimates.get(&v)),
+                    );
+                }
                 let idle = if s.phase == "Ready" {
                     manager::remaining(v.idle, s.last.elapsed().as_secs())
                         .map(|n| format!("Idle unload {:02}:{:02}", n / 60, n % 60))
@@ -1066,25 +1081,10 @@ impl App {
                 self.package = None;
             }
             label(ui, match self.device {
-                Device::Gpu => "GGUF models • Select CUDA for NVIDIA GPU acceleration. Auto uses CPU.",
+                Device::Gpu => "GGUF • 10 GB VRAM limit at 8K context • llama.cpp automatically configures CUDA.",
                 Device::Npu => "OpenVINO and ONNX models • Auto uses Intel NPU when supported, otherwise CPU.",
             });
         }
-        ui.horizontal_wrapped(|ui| {
-            if primary(ui, "Import folder") {
-                if let Some(p) = rfd::FileDialog::new().pick_folder() {
-                    self.edit = Some(Spec::from_path(p))
-                }
-            }
-            if ui.button("Import file").clicked() {
-                if let Some(p) = rfd::FileDialog::new()
-                    .add_filter("Model", &["gguf", "xml", "onnx"])
-                    .pick_file()
-                {
-                    self.edit = Some(Spec::from_path(p))
-                }
-            }
-        });
         if let Some(mut spec) = self.edit.take() {
             let mut keep = true;
             panel(ui, |ui| {
@@ -1092,20 +1092,22 @@ impl App {
                 label(ui, spec.path.display().to_string());
                 ui.horizontal_wrapped(|ui| {
                     ui.add(eg::TextEdit::singleline(&mut spec.id).desired_width(210.));
-                    eg::ComboBox::from_id_salt("task")
-                        .selected_text(format!("{:?}", spec.task))
-                        .show_ui(ui, |ui| {
-                            for t in TASKS {
-                                ui.selectable_value(&mut spec.task, t, format!("{t:?}"));
-                            }
-                        });
-                    eg::ComboBox::from_id_salt("backend")
-                        .selected_text(&spec.backend)
-                        .show_ui(ui, |ui| {
-                            for b in MODES {
-                                ui.selectable_value(&mut spec.backend, b.into(), b);
-                            }
-                        });
+                    if !cfg!(windows) || !spec.gguf() {
+                        eg::ComboBox::from_id_salt("task")
+                            .selected_text(format!("{:?}", spec.task))
+                            .show_ui(ui, |ui| {
+                                for t in TASKS {
+                                    ui.selectable_value(&mut spec.task, t, format!("{t:?}"));
+                                }
+                            });
+                        eg::ComboBox::from_id_salt("backend")
+                            .selected_text(&spec.backend)
+                            .show_ui(ui, |ui| {
+                                for b in MODES {
+                                    ui.selectable_value(&mut spec.backend, b.into(), b);
+                                }
+                            });
+                    }
                     eg::ComboBox::from_id_salt("idle")
                         .selected_text(if spec.idle == 0 {
                             "Keep loaded".into()
@@ -1126,9 +1128,35 @@ impl App {
                             }
                         });
                 });
+                #[cfg(windows)]
+                if spec.gguf() {
+                    spec.backend = "Auto".into();
+                    spec.task = Task::Chat;
+                    ui.horizontal_wrapped(|ui| {
+                        label(ui, "Conversation context");
+                        let n = spec.window();
+                        let fmt = |v: usize| {
+                            if v == llama::LONG {
+                                "1M · 1,048,576 tokens".to_owned()
+                            } else {
+                                format!("{v} tokens")
+                            }
+                        };
+                        eg::ComboBox::from_id_salt("gguf-context")
+                            .selected_text(fmt(n))
+                            .show_ui(ui, |ui| {
+                                for v in llama::LENGTHS {
+                                    ui.selectable_value(&mut spec.context, Some(v), fmt(v));
+                                }
+                            });
+                        label(ui, "llama.cpp  /  Auto");
+                    });
+                    label(ui, self.estimates.get(&spec));
+                    label(ui,"File-backed weights use RAM as needed. Actual usage varies with the conversation.");
+                }
                 ui.horizontal(|ui| {
                     if primary(ui, "Save model") {
-                        match self.db.register(spec.clone()) {
+                        match self.db.save(spec.clone(), self.installed.as_ref()) {
                             Ok(_) => {
                                 self.device = hub::Device::for_path(&spec.path);
                                 keep = false;
@@ -1154,6 +1182,8 @@ impl App {
             });
             if keep {
                 self.edit = Some(spec)
+            } else {
+                self.installed = None;
             }
         }
         self.list(ui, true);
@@ -1162,7 +1192,7 @@ impl App {
             ui.horizontal(|ui| {
                 let field = ui.add(
                     eg::TextEdit::singleline(&mut self.search)
-                        .hint_text("Search Hugging Face or paste owner/model@revision")
+                        .hint_text("Search the Nexus catalog")
                         .desired_width(ui.available_width() - 185.),
                 );
                 if ui.button("Search").clicked()
@@ -1247,7 +1277,7 @@ impl App {
                             .selectable(true),
                     );
                     if f.ends_with(".gguf") {
-                        label(ui,"Download size excludes runtime memory. Lower quantization usually needs less memory.");
+                        label(ui,"Only the verified variant is available. Longer contexts use more VRAM.");
                     }
                     if primary(ui, "Download selected file") {
                         let p = pkg.clone();
@@ -1343,24 +1373,19 @@ impl App {
                         }
                     });
                     right(ui, |ui| {
-                        if entry.category == hub::Category::Video {
-                            ui.hyperlink_to("Hugging Face", format!("https://huggingface.co/{id}"))
-                                .on_hover_text("Video inference is unavailable in Nexus");
-                        } else {
-                            if ui.button("View files").clicked() {
-                                inspect = Some(id.clone());
-                            }
-                            if matches!(
-                                id.as_str(),
-                                "webml/yolov8n" | "OpenVINO/stable-diffusion-v1-5-int8-ov"
-                            ) && ui.button("Try").clicked()
-                            {
-                                playground = Some(if id.contains("yolo") {
-                                    Task::Detect
-                                } else {
-                                    Task::Image
-                                });
-                            }
+                        if ui.button("View files").clicked() {
+                            inspect = Some(id.clone());
+                        }
+                        if matches!(
+                            id.as_str(),
+                            "webml/yolov8n" | "OpenVINO/stable-diffusion-v1-5-int8-ov"
+                        ) && ui.button("Try").clicked()
+                        {
+                            playground = Some(if id.contains("yolo") {
+                                Task::Detect
+                            } else {
+                                Task::Image
+                            });
                         }
                     });
                 });
@@ -1388,40 +1413,42 @@ impl App {
                 }
             })
             .collect();
-        if options.is_empty() {
-            panel(ui, |u| {
-                title(u, "Choose a chat model");
-                label(u, "Load a chat model from your library first.");
-                if primary(u, "Open models") {
-                    self.tab = 2
-                }
+        {
+            if options.is_empty() {
+                panel(ui, |u| {
+                    title(u, "Choose a chat model");
+                    label(u, "Load a chat model from your library first.");
+                    if primary(u, "Open models") {
+                        self.tab = 2
+                    }
+                });
+                return;
+            }
+            let old = self.selection.clone();
+            if !options.contains(&old) && !self.busy {
+                self.selection = options[0].clone();
+            }
+            ui.horizontal_wrapped(|ui| {
+                ui.add_enabled_ui(!self.busy, |ui| {
+                    if let Ok(slot) = self.db.get(&self.selection) {
+                        let spec = slot.spec.lock().unwrap();
+                        brand::show(ui, &spec.path, &spec.id);
+                    }
+                    eg::ComboBox::from_id_salt("conversation")
+                        .selected_text(&self.selection)
+                        .show_ui(ui, |ui| {
+                            for name in options {
+                                ui.selectable_value(&mut self.selection, name.clone(), name);
+                            }
+                        });
+                    if ui.button("New chat").clicked() {
+                        self.messages.clear();
+                    }
+                });
             });
-            return;
-        }
-        let old = self.selection.clone();
-        if !options.contains(&old) && !self.busy {
-            self.selection = options[0].clone();
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.add_enabled_ui(!self.busy, |ui| {
-                if let Ok(slot) = self.db.get(&self.selection) {
-                    let spec = slot.spec.lock().unwrap();
-                    brand::show(ui, &spec.path, &spec.id);
-                }
-                eg::ComboBox::from_id_salt("conversation")
-                    .selected_text(&self.selection)
-                    .show_ui(ui, |ui| {
-                        for name in options {
-                            ui.selectable_value(&mut self.selection, name.clone(), name);
-                        }
-                    });
-                if ui.button("New chat").clicked() {
-                    self.messages.clear();
-                }
-            });
-        });
-        if self.selection != old {
-            self.messages.clear();
+            if self.selection != old {
+                self.messages.clear();
+            }
         }
         panel(ui, |ui| {
             let height = (ui.ctx().screen_rect().height() - 340.).max(145.);
@@ -1435,10 +1462,12 @@ impl App {
                         ui.add_space(height * 0.28);
                         ui.vertical_centered(|ui| {
                             title(ui, "Start a conversation");
-                            label(ui, "This conversation stays on your computer.");
+                            {
+                                label(ui, "This conversation stays on your computer.");
+                            }
                         });
                     }
-                    for (role, text) in &self.messages {
+                    for (role, text, rate) in &self.messages {
                         ui.add_space(9.);
                         ui.label(
                             Text::new(if role == "user" { "You" } else { "Nexus" })
@@ -1452,6 +1481,15 @@ impl App {
                                 .strong(),
                         );
                         ui.add(eg::Label::new(text).wrap().selectable(true));
+                        if role == "assistant" {
+                            label(
+                                ui,
+                                rate.map_or_else(
+                                    || "— tok/s".to_owned(),
+                                    |v| format!("{v:.2} tok/s"),
+                                ),
+                            );
+                        }
                         ui.add_space(12.);
                     }
                 });
@@ -1476,27 +1514,41 @@ impl App {
                     return;
                 };
                 self.messages
-                    .push(("user".into(), std::mem::take(&mut self.input)));
+                    .push(("user".into(), std::mem::take(&mut self.input), None));
                 let history = self
                     .messages
                     .iter()
-                    .map(|(role, text)| json!({"role":role,"content":text}))
+                    .map(|(role, text, _)| json!({"role":role,"content":text}))
                     .collect::<Vec<_>>();
-                self.messages.push(("assistant".into(), String::new()));
+                self.messages
+                    .push(("assistant".into(), String::new(), None));
                 self.busy = true;
                 self.cancel.store(false, Ordering::SeqCst);
                 let db = self.db.clone();
                 let tx = self.tx.clone();
                 let stop = self.cancel.clone();
                 std::thread::spawn(move || {
-                    let out = db.infer(&slot, json!({"messages":history,"max_tokens":128}), |s| {
+                    let started = Instant::now();
+                    let emit = |s: &str| {
                         !stop.load(Ordering::SeqCst) && tx.send(Event::Token(s.into())).is_ok()
-                    });
+                    };
+                    let out = db.infer(&slot, json!({"messages":history,"max_tokens":128}), emit);
+                    let rate = out
+                        .as_ref()
+                        .ok()
+                        .and_then(|v| {
+                            v["decode_tok_s"].as_f64().filter(|n| *n > 0.).or_else(|| {
+                                v["tokens"]
+                                    .as_f64()
+                                    .map(|n| n / started.elapsed().as_secs_f64().max(0.000001))
+                            })
+                        })
+                        .filter(|n| n.is_finite() && *n > 0.);
                     let answer = match out {
                         Ok(v) => v["text"].as_str().unwrap_or_default().into(),
                         Err(e) => short(&e.to_string()),
                     };
-                    let _ = tx.send(Event::Answer(answer));
+                    let _ = tx.send(Event::Answer(answer, rate));
                 });
                 input.request_focus();
             }
@@ -1669,15 +1721,17 @@ impl eframe::App for App {
                 }
                 Event::Imported(s) => {
                     self.notice = "Download complete. Review settings and save.".into();
-                    self.edit = Some(s)
+                    self.edit = Some(s.spec().clone());
+                    self.installed = Some(s);
                 }
                 Event::Token(chunk) => {
-                    if let Some((_, s)) = self.messages.last_mut() {
+                    if let Some((_, s, _)) = self.messages.last_mut() {
                         s.push_str(&chunk)
                     }
                 }
-                Event::Answer(text) => {
-                    if let Some((_, s)) = self.messages.last_mut() {
+                Event::Answer(text, rate) => {
+                    if let Some((_, s, value)) = self.messages.last_mut() {
+                        *value = rate;
                         if s.is_empty() {
                             *s = text
                         }

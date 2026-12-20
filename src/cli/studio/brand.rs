@@ -40,7 +40,8 @@ static BRANDS: &[Brand] = &[
         "sdxl",
         "stabilityai"
     ),
-    brand!("Meta", "meta", "llama", "meta-llama"),
+    brand!("Meta", "meta", "llama", "meta-llama", "muse-glimmer"),
+    brand!("PrismML", "prism", "bonsai", "prism-ml"),
     brand!("DeepSeek", "deepseek", "deepseek"),
     brand!("Gemma", "gemma", "gemma", "paligemma"),
     brand!(
@@ -162,6 +163,16 @@ mod tests {
             resolve(Path::new(""), "OpenVINO/LFM2.5-1B").unwrap().name,
             "Liquid AI"
         );
+        for (name, brand) in [
+            ("Bonsai-27B", "PrismML"),
+            ("Muse-Glimmer-1.5", "Meta"),
+            ("NVIDIA-Nemotron-3", "NVIDIA"),
+            ("gpt-oss-20b", "OpenAI"),
+            ("Qwen3.7-Max", "Qwen"),
+            ("Gemma-4-E2B", "Gemma"),
+        ] {
+            assert_eq!(identify(name).unwrap().name, brand);
+        }
         assert!(identify("philosophy").is_none());
     }
 }

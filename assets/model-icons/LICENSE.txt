@@ -23,3 +23,5 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
 
 Ultralytics mark from https://github.com/ultralytics.png?size=100 belongs to Ultralytics.
+
+PrismML brand mark from https://huggingface.co/prism-ml (official organization avatar). It belongs to PrismML and is separate from the LobeHub license.

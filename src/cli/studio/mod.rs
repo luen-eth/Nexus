@@ -16,6 +16,8 @@ mod access;
 mod api;
 mod brand;
 mod hub;
+#[cfg(windows)]
+mod llama;
 mod manager;
 mod mcp;
 #[cfg(any(target_os = "macos", test))]
@@ -58,6 +60,9 @@ struct Options {
     input: Option<PathBuf>,
     #[arg(long, short = 'n', default_value_t = 128)]
     max_tokens: u32,
+    /// Conversation context in tokens (Windows GGUF).
+    #[arg(long)]
+    context: Option<usize>,
     #[arg(long)]
     load: Vec<String>,
 }
@@ -105,6 +110,7 @@ pub async fn start() -> Result<()> {
     if let Some(path) = opts.model {
         let mut s = Spec::from_path(std::path::absolute(path)?);
         s.backend = opts.backend;
+        s.context = opts.context;
         s.idle = opts.idle;
         if let Some(id) = opts.id {
             s.id = id

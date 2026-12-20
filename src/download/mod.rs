@@ -27,6 +27,46 @@ impl ModelRepo {
     }
 }
 
+#[cfg(any(windows, target_os = "macos"))]
+#[derive(Deserialize)]
+pub struct CatalogModel {
+    pub repo: String,
+    pub description: String,
+    pub rev: String,
+    pub choice: String,
+    pub vram_mib: u64,
+    pub files: Vec<serde_json::Value>,
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn catalog() -> &'static [CatalogModel] {
+    static MODELS: std::sync::OnceLock<Vec<CatalogModel>> = std::sync::OnceLock::new();
+    MODELS.get_or_init(|| {
+        let mut models: Vec<CatalogModel> =
+            serde_json::from_str(include_str!("catalog.json")).expect("Invalid embedded catalog");
+        models.retain(|m| {
+            (cfg!(windows) || m.repo == "bartowski/SmolLM2-135M-Instruct-GGUF")
+                && (!m.choice.ends_with(".gguf") || (1..=9000).contains(&m.vram_mib))
+                && m.files
+                    .iter()
+                    .map(|f| f["size"].as_u64())
+                    .try_fold(0u64, |sum, v| sum.checked_add(v?))
+                    .is_some_and(|n| (1..=10_000_000_000).contains(&n))
+        });
+        models
+    })
+}
+
+#[cfg(any(windows, target_os = "macos"))]
+pub fn available_models() -> Vec<ModelRepo> {
+    catalog()
+        .iter()
+        .filter(|m| m.choice.ends_with(".gguf"))
+        .map(|m| ModelRepo::new(&m.repo, &m.choice, &format!("{} / {}", m.repo, m.choice)))
+        .collect()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 /// Predefined llama/mistral-architecture GGUF models for the CLI catalog.
 /// The engine rejects every other architecture, so each entry must be a
 /// single-file GGUF the loader can actually run; safetensors/MLX shards are
@@ -97,12 +137,31 @@ pub async fn download_model(repo_id: &str, filename: &str, output_dir: &Path) ->
                 .all(|part| !part.is_empty() && part != "." && part != ".."),
         "Repository ID must be owner/repository"
     );
+    #[cfg(any(windows, target_os = "macos"))]
+    let approved = catalog()
+        .iter()
+        .find(|m| m.repo == repo_id && m.choice == filename && filename.ends_with(".gguf"));
+    #[cfg(any(windows, target_os = "macos"))]
+    let revision = approved.map_or("main", |m| m.rev.as_str());
+    #[cfg(not(any(windows, target_os = "macos")))]
+    let revision = "main";
     let mut url = reqwest::Url::parse("https://huggingface.co/")?;
     url.path_segments_mut()
         .map_err(|_| anyhow::anyhow!("Invalid download base URL"))?
         .extend(repo_id.split('/'))
-        .extend(["resolve", "main"])
+        .extend(["resolve", revision])
         .extend(filename.split('/'));
+    #[cfg(any(windows, target_os = "macos"))]
+    if approved.is_none() {
+        // A previously downloaded file may still be verified offline.
+        let path = output_dir.join(filename);
+        anyhow::ensure!(
+            cache_is_valid(&path, url.as_str()),
+            "Only catalog downloads are allowed"
+        );
+        println!("Verified cached file: {}", path.display());
+        return Ok(path);
+    }
     let client = reqwest::Client::builder()
         .user_agent("nexus-inference/0.1.0")
         .timeout(std::time::Duration::from_secs(3600))
@@ -278,6 +337,24 @@ async fn download_from_url(
         bytes: downloaded,
         sha256: format!("{:x}", hash.finalize()),
     };
+    #[cfg(any(windows, target_os = "macos"))]
+    if url.starts_with("https://huggingface.co/") {
+        let m = catalog()
+            .iter()
+            .find(|m| {
+                m.choice == filename
+                    && url
+                        == format!(
+                            "https://huggingface.co/{}/resolve/{}/{}",
+                            m.repo, m.rev, m.choice
+                        )
+            })
+            .context("Unknown catalog file")?;
+        anyhow::ensure!(
+            m.files[0]["sha256"] == receipt.sha256 && m.files[0]["size"] == downloaded,
+            "Catalog checksum mismatch"
+        );
+    }
     let metadata_path = receipt_path(&output_path);
     let mut metadata = PendingFile::new(&metadata_path)?;
     metadata.write_all(&serde_json::to_vec(&receipt)?)?;
@@ -366,12 +443,14 @@ mod tests {
             assert!(model.filename.ends_with(".gguf"), "{}", model.filename);
             assert_eq!(model.repo_id.split('/').count(), 2, "{}", model.repo_id);
         }
+        #[cfg(not(target_os = "macos"))]
         assert!(
             models
                 .iter()
                 .any(|m| m.repo_id.to_lowercase().contains("llama")),
             "the catalog must offer a llama-architecture model"
         );
+        #[cfg(not(target_os = "macos"))]
         assert!(
             models
                 .iter()

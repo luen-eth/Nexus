@@ -30,7 +30,7 @@ def check(setup, model):
 
         def run(command):
             return subprocess.run(command, check=True, env=env, capture_output=True,
-                                  timeout=240).stdout
+                                  timeout=1200).stdout
 
         # NSIS parses /D and _?= as the unquoted remainder of the command line.
         install = f'"{setup}" /S /D={directory}'
@@ -42,7 +42,12 @@ def check(setup, model):
             assert current_install() == directory and LINK.exists()
             assert (directory / "runtime/python.exe").is_file()
             sentinel.write_text("preserve")
-            run([binary, "register", "--id", "fixture", "--model", model])
+            assert (directory / "llama/llama-server.exe").is_file()
+            assert (directory / "llama/llama-fit-params.exe").is_file()
+            # Simulate an existing library from before catalog-only registration.
+            home.mkdir(exist_ok=True)
+            registry.write_text(json.dumps([dict(id="fixture", path=str(model), task="chat",
+                                                  backend="Auto", idle=5)]))
             saved = registry.read_bytes()
             run(install)
             assert registry.read_bytes() == saved

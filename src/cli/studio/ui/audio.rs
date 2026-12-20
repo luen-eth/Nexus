@@ -277,7 +277,7 @@ fn audio_npu() -> Result<()> {
     )?;
     let mut spec = Spec::from_path(fixtures.join("whisper-base-fp16-ov"));
     spec.backend = "NPU".into();
-    let slot = db.register(spec)?;
+    let slot = db.fixture(spec)?;
     db.load(&slot)?;
     assert!(slot.status.lock().unwrap().actual.contains("NPU"));
     let out = db.infer(

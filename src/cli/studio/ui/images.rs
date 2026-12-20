@@ -375,7 +375,7 @@ mod tests {
             assert_eq!(spec.task, task);
             spec.backend = "CPU".into();
             let id = spec.id.clone();
-            let slot = db.register(spec)?;
+            let slot = db.fixture(spec)?;
             let step = Progress::new((0, 0));
             let cancel = AtomicBool::new(false);
             if task == Task::Detect {

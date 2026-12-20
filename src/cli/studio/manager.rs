@@ -1,5 +1,7 @@
 use super::*;
+#[cfg(not(windows))]
 use nexus::backend::BackendType;
+#[cfg(not(windows))]
 use nexus::engine::{GenerationConfig, InferenceConfig, InferenceEngine};
 use nexus_npu::{Runtime, Session, Task};
 use std::collections::BTreeMap;
@@ -13,6 +15,8 @@ pub struct Spec {
     pub task: Task,
     pub backend: String,
     pub idle: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<usize>,
 }
 #[cfg(target_os = "macos")]
 pub const MODES: [&str; 3] = ["Auto", "Metal", "CPU"];
@@ -75,9 +79,27 @@ impl Spec {
             path,
             backend: "Auto".into(),
             idle: 15,
+            context: None,
         }
     }
-    fn gguf(&self) -> bool {
+    #[cfg(windows)]
+    pub fn cpu(&self) -> bool {
+        matches!(
+            self.backend.to_ascii_uppercase().as_str(),
+            "CPU" | "CPU-SIMD"
+        )
+    }
+    #[cfg(windows)]
+    pub fn window(&self) -> usize {
+        self.context.unwrap_or_else(|| {
+            if llama::qwen(&self.path) {
+                llama::LONG
+            } else {
+                8192
+            }
+        })
+    }
+    pub fn gguf(&self) -> bool {
         self.path
             .extension()
             .is_some_and(|v| v.eq_ignore_ascii_case("gguf"))
@@ -107,6 +129,12 @@ impl Spec {
                 || self.path.join("openvino_text_encoder.xml").is_file(),
             "Conversion required or incomplete model directory"
         );
+        if let Some(n) = self.context {
+            ensure!(
+                cfg!(windows) && self.gguf() && (512..=1048576).contains(&n) && n % 256 == 0,
+                "GGUF context must be a multiple of 256 between 512 and 1M"
+            );
+        }
         if self.gguf() {
             ensure!(self.task == Task::Chat, "GGUF requires Chat")
         }
@@ -146,8 +174,11 @@ pub fn remaining(idle: u64, elapsed: u64) -> Option<u64> {
     (idle != 0).then(|| idle.saturating_mul(60).saturating_sub(elapsed))
 }
 enum Engine {
+    #[cfg(windows)]
+    Llama(Box<llama::Model>),
     #[cfg(target_os = "macos")]
     Metal(super::metal::Model),
+    #[cfg(not(windows))]
     Native(Box<InferenceEngine>),
     Ov(Session),
 }
@@ -289,7 +320,18 @@ impl Manager {
             .cloned()
             .context("Unknown model ID")
     }
+    // Hardware tests exercise a pre-existing library without enabling imports in the app.
+    #[cfg(test)]
+    pub fn fixture(&self, spec: Spec) -> Result<Arc<Slot>> {
+        spec.validate()?;
+        let slot = Arc::new(Slot::new(spec.clone()));
+        self.slots.lock().unwrap().insert(spec.id, slot.clone());
+        Ok(slot)
+    }
     pub fn register(&self, spec: Spec) -> Result<Arc<Slot>> {
+        self.save(spec, None)
+    }
+    pub fn save(&self, spec: Spec, installed: Option<&hub::Installed>) -> Result<Arc<Slot>> {
         spec.validate()?;
         let _guard = self.files.lock().unwrap();
         let mut slots = self.slots.lock().unwrap();
@@ -305,6 +347,10 @@ impl Manager {
             *old.spec.lock().unwrap() = spec;
             old.clone()
         } else {
+            ensure!(
+                installed.is_some_and(|i| i.spec().path == spec.path),
+                "New models must be installed from the Nexus catalog"
+            );
             let id = spec.id.clone();
             let x = Arc::new(Slot::new(spec));
             slots.insert(id, x.clone());
@@ -330,6 +376,16 @@ impl Manager {
             matches!(mode.as_str(), "AUTO" | "CPU" | "CPU-SIMD") || mode == "METAL" && s.gguf(),
             "Choose Auto or CPU, or use Metal with a supported GGUF model"
         );
+        #[cfg(windows)]
+        if s.gguf() {
+            ensure!(
+                matches!(mode.as_str(), "AUTO" | "CPU" | "CPU-SIMD" | "CUDA"),
+                "GGUF requires Auto, CUDA or CPU"
+            );
+            let (m, device) = llama::Model::start(s)?;
+            return Ok((Engine::Llama(Box::new(m)), device));
+        }
+        #[cfg(not(windows))]
         if s.gguf() {
             // sysinfo 0.35 on macOS subtracts compressed pages from free and
             // inactive pages, which can yield zero even for small models.
@@ -427,6 +483,10 @@ impl Manager {
             st.phase = "Loading";
             st.error.clear();
         }
+        #[cfg(windows)]
+        if spec.gguf() {
+            *engine = None;
+        }
         let result = self.build(&spec);
         let mut st = slot.status.lock().unwrap();
         match result {
@@ -441,6 +501,9 @@ impl Manager {
                 Ok(())
             }
             Err(e) => {
+                if engine.is_none() {
+                    slot.accepting.store(false, SeqCst);
+                }
                 st.phase = if engine.is_some() { "Ready" } else { "Failed" };
                 st.error = e.to_string();
                 Err(e)
@@ -491,6 +554,9 @@ impl Manager {
                 }
                 w.stream(data, &mut emit)
             }
+            #[cfg(windows)]
+            Engine::Llama(e) => e.infer(&data, emit),
+            #[cfg(not(windows))]
             Engine::Native(e) => native(e, &data, emit),
             #[cfg(target_os = "macos")]
             Engine::Metal(model) => model.infer(&data, emit),
@@ -513,7 +579,12 @@ impl Manager {
                     Task::Speech => v["audio"].is_string(),
                     Task::Image => v["image"].is_string(),
                 };
-                s.speed = v["tokens"].as_f64().unwrap_or(0.) * 1000. / s.latency.max(0.001);
+                s.speed = v["decode_tok_s"]
+                    .as_f64()
+                    .filter(|v| v.is_finite() && *v > 0.)
+                    .unwrap_or_else(|| {
+                        v["tokens"].as_f64().unwrap_or(0.) * 1000. / s.latency.max(0.001)
+                    });
                 s.bytes = v["allocated"].as_u64();
             }
             Err(e) => {
@@ -523,6 +594,7 @@ impl Manager {
         result
     }
 }
+#[cfg(not(windows))]
 fn native(e: &mut InferenceEngine, v: &Value, mut emit: impl FnMut(&str) -> bool) -> Result<Value> {
     let tok = e.tokenizer.clone().context("Missing tokenizer")?;
     let text = if let Some(a) = v["messages"].as_array() {
@@ -598,7 +670,8 @@ mod tests {
         let mut s = Spec::from_path(p);
         s.backend = "NPU".into();
         let db = Manager::open(d.path().into(), Runtime::new("missing"))?;
-        let model = db.register(s)?;
+        assert!(db.register(s.clone()).is_err());
+        let model = Arc::new(Slot::new(s));
         assert!(db.load(&model).is_err());
         assert_eq!(model.snapshot()["state"], "Failed");
         assert!(!model.ready());
