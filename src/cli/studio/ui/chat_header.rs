@@ -48,6 +48,12 @@ fn status(ui: &mut Ui, model: &Model, busy: bool) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.;
         ui.add_space(5.);
+        if capabilities::thinking(&model.spec) {
+            capabilities::brain(ui);
+        }
+        if capabilities::vision(&model.spec) {
+            capabilities::eye(ui);
+        }
         let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.), eg::Sense::hover());
         ui.painter().circle_filled(dot.center(), 4., color);
         ui.label(Text::new(state).size(13.).strong().color(color));
@@ -115,8 +121,18 @@ pub(super) fn show(ui: &mut Ui, models: &[Model], selected: &mut String, busy: b
                             ui.spacing_mut().button_padding = Vec2::new(9., 7.);
                             for m in models {
                                 let id = &m.spec.id;
-                                ui.selectable_value(selected, id.clone(), title_for(id))
-                                    .on_hover_text(id);
+                                ui.horizontal(|ui| {
+                                    if capabilities::vision(&m.spec) {
+                                        capabilities::eye(ui);
+                                    }
+                                    if ui
+                                        .selectable_value(selected, id.clone(), title_for(id))
+                                        .on_hover_text(id)
+                                        .clicked()
+                                    {
+                                        ui.close_menu();
+                                    }
+                                });
                             }
                         })
                         .response

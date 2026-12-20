@@ -107,6 +107,12 @@ pub(super) fn profile(ui: &mut Ui, spec: &Spec, pending: bool, enabled: bool) ->
         ui.set_height(50.);
         ui.spacing_mut().item_spacing.x = 12.;
         brand::show_sized(ui, &spec.path, &spec.id, 40.);
+        if capabilities::thinking(spec) {
+            capabilities::brain(ui);
+        }
+        if capabilities::vision(spec) {
+            capabilities::eye(ui);
+        }
         let w = (ui.available_width() - 215.).max(80.);
         ui.allocate_ui_with_layout(eg::vec2(w, 40.), Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 2.;
@@ -195,39 +201,7 @@ pub(super) fn reply(ui: &mut Ui, spec: &Spec, text: &str) {
         .on_hover_text(&spec.id);
     });
     ui.set_max_width(ui.available_width().min(760.));
-    if text.is_empty() {
-        return;
-    }
-    for (j, part) in text.split("```").enumerate() {
-        if part.trim().is_empty() {
-            continue;
-        }
-        if j % 2 == 0 {
-            ui.add(
-                eg::Label::new(
-                    Text::new(part.trim())
-                        .size(16.)
-                        .color(ui.visuals().strong_text_color()),
-                )
-                .wrap()
-                .selectable(true),
-            );
-        } else {
-            Frame::new()
-                .inner_margin(10)
-                .corner_radius(8)
-                .fill(ui.visuals().extreme_bg_color)
-                .show(ui, |ui| {
-                    eg::ScrollArea::horizontal().id_salt(j).show(ui, |ui| {
-                        ui.add(
-                            eg::Label::new(Text::new(part.trim_end()).monospace())
-                                .extend()
-                                .selectable(true),
-                        );
-                    });
-                });
-        }
-    }
+    markdown::show(ui, text);
 }
 pub(super) fn actions(ui: &mut Ui, rate: Option<f64>, text: &str) {
     let speed = rate.map_or_else(|| "— tok/s".into(), |v| format!("{v:.2} tok/s"));

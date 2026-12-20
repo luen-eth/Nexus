@@ -14,6 +14,8 @@ core = ov.Core()
 pipe = None
 task = None
 device = None
+vision = False
+thinking_family = None
 
 
 def send(**fields):
@@ -42,7 +44,7 @@ def probe():
 
 
 def load(q):
-    global pipe, task, device
+    global pipe, task, device, vision, thinking_family
     task, device = q["task"], q["device"]
     p = Path(q["path"])
     devices = [device]
@@ -73,8 +75,16 @@ def load(q):
         if task in ("chat", "vlm"):
             # Gemma 4 E2B needs the per-layer embedding graph even for text-only turns.
             multimodal = (p / "openvino_text_embeddings_per_layer_model.xml").is_file()
-            cls = gen.VLMPipeline if task == "vlm" or multimodal else gen.LLMPipeline
+            vision = (p / "openvino_vision_embeddings_model.xml").is_file()
+            thinking_family = "gemma" if multimodal else None
+            if not vision and (p / "config.json").is_file():
+                config = json.loads((p / "config.json").read_text(encoding="utf-8"))
+                if config.get("model_type") == "qwen3":
+                    thinking_family = "qwen3"
+            cls = gen.VLMPipeline if task == "vlm" or multimodal or vision else gen.LLMPipeline
             opt = {"MAX_PROMPT_LEN": 512 if task == "chat" else 1024, "MIN_RESPONSE_LEN": 128} if device == "NPU" else {}
+            if device == "NPU" and thinking_family:
+                opt["MIN_RESPONSE_LEN"] = 1536
             if device == "NPU" and multimodal:
                 # Keep Gemma 4 prefill and decode on the same NPU graph strategy.
                 # With the default partitioning, even the first token can be corrupt
@@ -149,6 +159,49 @@ def detect(q):
     return {"objects":objects}
 
 
+def final_answer(raw, family):
+    # Tokenizer special delimiters are removed by the default text streamer.
+    if family == "gemma":
+        if "<|channel>" in raw and "<channel|>" not in raw:
+            return ""
+        return raw.rsplit("<channel|>", 1)[-1].split("<turn|>", 1)[0].strip()
+    if "</think>" not in raw:
+        return ""
+    return raw.rsplit("</think>", 1)[-1].split("<|im_end|>", 1)[0].strip()
+
+
+def reason(history, options):
+    import openvino_genai as gen
+
+    class Collector(gen.StreamerBase):
+        def __init__(self):
+            super().__init__()
+            self.ids = []
+            self.cancelled = False
+
+        def write(self, tokens):
+            self.ids.extend([tokens] if isinstance(tokens, int) else tokens)
+            send(chunk="")
+            self.cancelled = not json.loads(sys.stdin.readline())["more"]
+            return gen.StreamingStatus.STOP if self.cancelled else gen.StreamingStatus.RUNNING
+
+        def end(self):
+            pass
+
+    collector = Collector()
+    options["streamer"] = collector
+    pipe.generate(history, **options)
+    if collector.cancelled:
+        return {"text": "", "tokens": 0}
+    raw = pipe.get_tokenizer().decode(collector.ids, skip_special_tokens=False)
+    answer = final_answer(raw, thinking_family)
+    if not answer:
+        return None
+    reached = len(collector.ids) >= options["max_new_tokens"]
+    return {"text": answer, "tokens": len(collector.ids),
+            "finish_reason": "length" if reached else "stop"}
+
+
 def infer(q):
     text = q.get("prompt", "")
     if task in ("chat", "vlm"):
@@ -158,14 +211,28 @@ def infer(q):
             send(chunk=token)
             return not json.loads(sys.stdin.readline())["more"]
         options = {"max_new_tokens": max(1,min(2048,int(q.get("max_tokens") or 128))), "do_sample":False, "streamer":stream}
-        if task == "vlm":
-            options["images"] = [ov.Tensor(np.array(photo(q["image"]))[None])]
-        if task == "chat":
-            # GenAI expects the same input representation throughout the session.
+        if q.get("image"):
+            if not vision:
+                raise ValueError("This model does not accept images")
+            image = photo(q["image"])
+            image.thumbnail((768, 768))
+            options["images"] = [ov.Tensor(np.array(image)[None])]
+        if task == "chat" or q.get("messages"):
             import openvino_genai as gen
             history = gen.ChatHistory()
+            budget = int(q.get("thinking_budget") or 0)
+            if thinking_family:
+                history.set_extra_context({"enable_thinking": budget > 0})
             for m in q.get("messages") or [{"role": "user", "content": text}]:
                 history.append({"role":m["role"],"content":m["content"]})
+            if budget and thinking_family:
+                result = reason(history, options)
+                if result is not None:
+                    return result
+                # Generate a fresh direct reply, never promote unfinished reasoning to a message.
+                retry = infer({**q, "thinking_budget": 0, "max_tokens": 512})
+                retry["direct_retry"] = True
+                return retry
             text = history
         answer = pipe.generate(text, **options)
         stats = getattr(answer, "perf_metrics", None)

@@ -244,7 +244,7 @@ impl Model {
             "nexus",
         ]);
         {
-            cmd.args(["--reasoning", "off"]);
+            cmd.args(["--reasoning", "auto", "--reasoning-format", "deepseek"]);
         }
         let child = cmd.stdout(Stdio::null()).stderr(Stdio::null()).spawn()?;
         let mut model = Self {
@@ -294,6 +294,9 @@ impl Model {
             json!([{"role":"user","content":data["prompt"].as_str().context("Missing prompt")?}])
         };
         let mut request = json!({"model":"nexus","messages":msgs,"stream":true,"stream_options":{"include_usage":true},"max_tokens":data["max_tokens"].as_u64().unwrap_or(128).clamp(1,8192),"temperature":0.0});
+        let budget = data["thinking_budget"].as_u64().unwrap_or(0).min(1024);
+        request["chat_template_kwargs"] = json!({"enable_thinking":budget>0});
+        request["thinking_budget_tokens"] = json!(budget);
         for k in ["temperature", "top_p", "seed", "stop"] {
             if !data[k].is_null() {
                 request[k] = data[k].clone();
@@ -345,6 +348,13 @@ fn stream(
             let frame: Value = serde_json::from_str(raw)?;
             if let Some(e) = frame["error"]["message"].as_str() {
                 bail!("{e}");
+            }
+            // Empty notifications let the UI cancel during reasoning without displaying it.
+            if frame["choices"][0]["delta"]["reasoning_content"].is_string()
+                && tx.send(String::new()).is_err()
+            {
+                ended = true;
+                break;
             }
             if let Some(s) = frame["choices"][0]["delta"]["content"]
                 .as_str()

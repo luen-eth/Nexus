@@ -11,12 +11,14 @@ const MINT: C = C::from_rgb(62, 206, 171);
 const NAV: C = C::from_rgb(19, 23, 43);
 const SOFT: C = C::from_rgb(172, 181, 210);
 mod audio;
+mod capabilities;
 mod chat_header;
 mod chat_view;
 mod download;
 mod history;
 mod images;
 mod keys;
+mod markdown;
 const TABS: [&str; 6] = ["Dashboard", "Chat", "Models", "Server", "Audio", "Images"];
 fn label(ui: &mut Ui, value: impl Into<String>) {
     ui.label(
@@ -999,6 +1001,9 @@ impl App {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     brand::show(ui, &v.path, &v.id);
+                    if capabilities::vision(&v) {
+                        capabilities::eye(ui);
+                    }
                     let width = (ui.available_width() - if all { 240. } else { 185. }).max(90.);
                     ui.allocate_ui_with_layout(
                         Vec2::new(width, 38.),
@@ -1025,7 +1030,7 @@ impl App {
                                 self.manage(slot.clone(), true)
                             }
                             if all && ui.button("Try").clicked() {
-                                if v.task == Task::Chat {
+                                if matches!(v.task, Task::Chat | Task::Vlm) {
                                     if !self.busy {
                                         self.tab = 1;
 
@@ -1339,6 +1344,9 @@ impl App {
                 let saved = profiles.first().copied();
                 ui.horizontal(|ui| {
                     brand::show(ui, Path::new(&r.choice), &r.repo);
+                    if capabilities::visual_repo(&r.repo) || capabilities::visual_path(&r.folder) {
+                        capabilities::eye(ui);
+                    }
                     let width = (ui.available_width() - 225.).max(100.);
                     ui.allocate_ui_with_layout(
                         Vec2::new(width, 36.),
@@ -1458,6 +1466,9 @@ impl App {
             panel(ui, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     brand::show(ui, &spec.path, &spec.id);
+                    if capabilities::vision(&spec) {
+                        capabilities::eye(ui);
+                    }
                     title(ui, &chat_header::title_for(&spec.id));
                 });
                 ui.collapsing("File location", |ui| {
@@ -1673,6 +1684,9 @@ impl App {
                 ui.separator();
                 ui.horizontal(|ui| {
                     brand::show(ui, Path::new(""), &pkg.repo);
+                    if capabilities::visual_repo(&pkg.repo) {
+                        capabilities::eye(ui);
+                    }
                     ui.strong(&pkg.repo);
                 });
                 label(
@@ -1803,6 +1817,9 @@ impl App {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     brand::show(ui, Path::new(""), id);
+                    if capabilities::visual_repo(id) {
+                        capabilities::eye(ui);
+                    }
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 130.).max(200.));
                         ui.strong(display_name(id, &entry.choice)).on_hover_text(id);
@@ -1882,7 +1899,7 @@ impl App {
                     return None;
                 }
                 let spec = slot.spec.lock().unwrap().clone();
-                if spec.task != Task::Chat {
+                if !matches!(spec.task, Task::Chat | Task::Vlm) {
                     return None;
                 }
                 let state = slot.status.lock().unwrap();
@@ -1899,7 +1916,7 @@ impl App {
                 .db
                 .get(&self.selection)
                 .ok()
-                .filter(|s| s.spec.lock().unwrap().task == Task::Chat);
+                .filter(|s| matches!(s.spec.lock().unwrap().task, Task::Chat | Task::Vlm));
             let mut spec = slot
                 .as_ref()
                 .map(|s| s.spec.lock().unwrap().clone())
@@ -1923,7 +1940,7 @@ impl App {
                 .into_iter()
                 .filter_map(|slot| {
                     let spec = slot.spec.lock().unwrap().clone();
-                    if spec.task != Task::Chat {
+                    if !matches!(spec.task, Task::Chat | Task::Vlm) {
                         return None;
                     }
                     let loading = slot.status.lock().unwrap().phase == "Loading";
@@ -1967,17 +1984,18 @@ impl App {
                 .archive(&mut self.conversation, &self.selection);
             return;
         }
-        let can_send = self
-            .db
-            .get(&self.selection)
-            .is_ok_and(|s| s.ready() && s.spec.lock().unwrap().task == Task::Chat);
+        let can_send = self.db.get(&self.selection).is_ok_and(|s| {
+            s.ready() && matches!(s.spec.lock().unwrap().task, Task::Chat | Task::Vlm)
+        });
         let active = options
             .iter()
             .find(|m| m.spec.id == self.selection)
             .unwrap_or(first);
+        let vision = capabilities::vision(&active.spec);
+        let thinking = capabilities::thinking(&active.spec);
         let mut resume = false;
         panel(ui, |ui| {
-            let height = (ui.ctx().screen_rect().height() - 376.).max(145.);
+            let height = (ui.ctx().screen_rect().height() - 405.).max(132.);
             eg::ScrollArea::vertical()
                 .id_salt(("chat history", &self.conversation.id))
                 .stick_to_bottom(true)
@@ -1999,6 +2017,22 @@ impl App {
                                 chat_view::question(ui, text);
                             } else {
                                 chat_view::reply(ui, &active.spec, text);
+                                if self.busy
+                                    && text.is_empty()
+                                    && i + 1 == self.conversation.messages.len()
+                                {
+                                    ui.horizontal(|ui| {
+                                        ui.spinner();
+                                        label(
+                                            ui,
+                                            if self.conversation.thinking > 0 {
+                                                "Thinking…"
+                                            } else {
+                                                "Generating…"
+                                            },
+                                        );
+                                    });
+                                }
                                 ui.horizontal_wrapped(|ui| {
                                     chat_view::actions(ui, *rate, text);
                                     match self.conversation.endings.get(i / 2) {
@@ -2023,124 +2057,196 @@ impl App {
                     }
                 });
         });
-        ui.horizontal(|ui| {
-            if !can_send && !self.busy {
-                if let Some(slot) = self
-                    .db
-                    .get(&self.selection)
-                    .ok()
-                    .filter(|s| s.spec.lock().unwrap().task == Task::Chat)
-                {
-                    let loading = slot.status.lock().unwrap().phase == "Loading";
-                    if loading {
-                        ui.spinner();
-                        label(ui, "Loading model…");
-                    } else if primary(ui, "Load model to continue") {
-                        self.manage(slot, true);
-                    }
-                } else {
-                    label(ui, "Read only · This model is no longer in your library.");
-                }
-                return;
-            }
-            let id = ui.make_persistent_id(("composer", &self.conversation.id));
-            let enter = !self.busy
-                && ui.memory(|m| m.has_focus(id))
-                && ui.input_mut(|i| take_submit(&mut i.events));
-            let width = (ui.available_width() - 95.).max(150.);
-            let input = eg::ScrollArea::vertical()
-                .id_salt(id.with("scroll"))
-                .max_height(136.)
-                .max_width(width)
-                .show(ui, |ui| {
-                    ui.add_enabled(
-                        !self.busy,
-                        eg::TextEdit::multiline(&mut self.conversation.input)
-                            .id(id)
-                            .desired_rows(1)
-                            .return_key(eg::KeyboardShortcut::new(
-                                eg::Modifiers::SHIFT,
-                                eg::Key::Enter,
-                            ))
-                            .desired_width(width - 22.)
-                            .hint_text("Message this model…   Shift+Enter for a new line")
-                            .margin(10),
-                    )
-                })
-                .inner;
-            if self.busy {
-                if ui.button("Stop").clicked() {
-                    self.cancel.store(true, Ordering::SeqCst)
+        let id = ui.make_persistent_id(("composer", &self.conversation.id));
+        let focused = ui.memory(|m| m.has_focus(id));
+        let dark = ui.visuals().dark_mode;
+        let edge = if focused {
+            ACC
+        } else if dark {
+            C::from_rgb(61, 66, 90)
+        } else {
+            C::from_rgb(208, 213, 232)
+        };
+        Frame::new()
+            .fill(if dark {
+                C::from_rgb(29, 33, 47)
+            } else {
+                C::WHITE
+            })
+            .corner_radius(17)
+            .inner_margin(eg::Margin::symmetric(13, 11))
+            .stroke(Stroke::new(1.2_f32, edge))
+            .show(ui, |ui| {
+                self.composer(ui, id, can_send, vision, thinking, resume);
+            });
+    }
+    fn composer(
+        &mut self,
+        ui: &mut Ui,
+        id: eg::Id,
+        can_send: bool,
+        vision: bool,
+        thinking: bool,
+        resume: bool,
+    ) {
+        ui.set_min_width(ui.available_width());
+        if !can_send && !self.busy {
+            if let Some(slot) = self
+                .db
+                .get(&self.selection)
+                .ok()
+                .filter(|s| matches!(s.spec.lock().unwrap().task, Task::Chat | Task::Vlm))
+            {
+                let loading = slot.status.lock().unwrap().phase == "Loading";
+                if loading {
+                    ui.spinner();
+                    label(ui, "Loading model…");
+                } else if primary(ui, "Load model to continue") {
+                    self.manage(slot, true);
                 }
             } else {
-                let valid = !self.conversation.input.trim().is_empty();
-                let send = ui.add_enabled_ui(valid, |ui| primary(ui, "Send")).inner;
-                if !resume && !(valid && (send || enter)) {
-                    return;
-                }
-                let Ok(slot) = self.db.get(&self.selection) else {
-                    return;
-                };
-                self.conversation.messages.push((
-                    "user".into(),
-                    if resume {
-                        "Continue the previous response from where it ended, without repeating it."
-                            .into()
-                    } else {
-                        std::mem::take(&mut self.conversation.input)
-                    },
-                    None,
-                ));
-                let history = self
-                    .conversation
-                    .messages
-                    .iter()
-                    .map(|(role, text, _)| json!({"role":role,"content":text}))
-                    .collect::<Vec<_>>();
-                self.conversation
-                    .messages
-                    .push(("assistant".into(), String::new(), None));
-                self.conversation.updated = chrono::Utc::now().timestamp_micros();
-                self.save_chat();
-                self.busy = true;
-                self.cancel.store(false, Ordering::SeqCst);
-                let db = self.db.clone();
-                let tx = self.tx.clone();
-                let stop = self.cancel.clone();
-                std::thread::spawn(move || {
-                    let started = Instant::now();
-                    let emit = |s: &str| {
-                        !stop.load(Ordering::SeqCst) && tx.send(Event::Token(s.into())).is_ok()
-                    };
-                    let out = db.infer(&slot, json!({"messages":history,"max_tokens":512}), emit);
-                    let rate = out
-                        .as_ref()
-                        .ok()
-                        .and_then(|v| {
-                            v["decode_tok_s"].as_f64().filter(|n| *n > 0.).or_else(|| {
-                                v["tokens"]
-                                    .as_f64()
-                                    .map(|n| n / started.elapsed().as_secs_f64().max(0.000001))
-                            })
-                        })
-                        .filter(|n| n.is_finite() && *n > 0.);
-                    let end = if stop.load(Ordering::SeqCst) {
-                        Finish::Stopped
-                    } else {
-                        out.as_ref()
-                            .map(|v| finish(v, false))
-                            .unwrap_or(Finish::Failed)
-                    };
-                    let answer = match out {
-                        Ok(v) => v["text"].as_str().unwrap_or_default().into(),
-                        Err(_) if end == Finish::Stopped => String::new(),
-                        Err(e) => clean(&e.to_string()),
-                    };
-                    let _ = tx.send(Event::Answer(answer, rate, end));
-                });
-                input.request_focus();
+                label(ui, "Read only · This model is no longer in your library.");
             }
-        });
+            return;
+        }
+
+        let enter = !self.busy
+            && ui.memory(|m| m.has_focus(id))
+            && ui.input_mut(|i| take_submit(&mut i.events));
+        let width = ui.available_width();
+        let input = eg::ScrollArea::vertical()
+            .id_salt(id.with("scroll"))
+            .max_height(136.)
+            .max_width(width)
+            .show(ui, |ui| {
+                ui.add_enabled(
+                    !self.busy,
+                    eg::TextEdit::multiline(&mut self.conversation.input)
+                        .id(id)
+                        .desired_rows(1)
+                        .return_key(eg::KeyboardShortcut::new(
+                            eg::Modifiers::SHIFT,
+                            eg::Key::Enter,
+                        ))
+                        .frame(false)
+                        .font(eg::FontId::proportional(15.))
+                        .desired_width(width - 14.)
+                        .hint_text("Message this model…")
+                        .margin(6),
+                )
+            })
+            .inner;
+        let valid = !self.conversation.input.trim().is_empty();
+        let send = capabilities::toolbar(
+            ui,
+            &mut self.conversation,
+            vision,
+            thinking,
+            self.busy,
+            valid,
+        );
+        if self.busy {
+            if send {
+                self.cancel.store(true, Ordering::SeqCst);
+            }
+        } else {
+            if !resume && !(valid && (send || enter)) {
+                return;
+            }
+            let Ok(slot) = self.db.get(&self.selection) else {
+                return;
+            };
+            let image = if vision && !resume {
+                if let Some(path) = &self.conversation.attachment {
+                    match capabilities::read_image(path) {
+                        Ok(bytes) => Some(bytes),
+                        Err(e) => {
+                            self.notice = e.to_string();
+                            return;
+                        }
+                    }
+                } else {
+                    None
+                }
+            } else {
+                None
+            };
+            let budget = if thinking {
+                self.conversation.thinking.min(1024)
+            } else {
+                0
+            };
+            self.conversation.messages.push((
+                "user".into(),
+                if resume {
+                    "Continue the previous response from where it ended, without repeating it."
+                        .into()
+                } else {
+                    std::mem::take(&mut self.conversation.input)
+                },
+                None,
+            ));
+            let history = self
+                .conversation
+                .messages
+                .iter()
+                .map(|(role, text, _)| json!({"role":role,"content":text}))
+                .collect::<Vec<_>>();
+            self.conversation
+                .messages
+                .push(("assistant".into(), String::new(), None));
+            let mut request =
+                json!({"messages":history,"max_tokens":512+budget,"thinking_budget":budget});
+            if let Some(image) = image {
+                request["image"] = json!(image);
+                self.conversation.attachment = None;
+            }
+            self.conversation.updated = chrono::Utc::now().timestamp_micros();
+            self.save_chat();
+            self.busy = true;
+            self.cancel.store(false, Ordering::SeqCst);
+            let db = self.db.clone();
+            let tx = self.tx.clone();
+            let stop = self.cancel.clone();
+            std::thread::spawn(move || {
+                let started = Instant::now();
+                let emit = |s: &str| {
+                    !stop.load(Ordering::SeqCst)
+                        && (s.is_empty() || tx.send(Event::Token(s.into())).is_ok())
+                };
+                let out = db.infer(&slot, request, emit);
+                if out.as_ref().is_ok_and(|v| v["direct_retry"] == true) {
+                    let _ = tx.send(Event::Status(
+                        "Thinking budget reached · Retried with Thinking off".into(),
+                    ));
+                }
+                let rate = out
+                    .as_ref()
+                    .ok()
+                    .and_then(|v| {
+                        v["decode_tok_s"].as_f64().filter(|n| *n > 0.).or_else(|| {
+                            v["tokens"]
+                                .as_f64()
+                                .map(|n| n / started.elapsed().as_secs_f64().max(0.000001))
+                        })
+                    })
+                    .filter(|n| n.is_finite() && *n > 0.);
+                let end = if stop.load(Ordering::SeqCst) {
+                    Finish::Stopped
+                } else {
+                    out.as_ref()
+                        .map(|v| finish(v, false))
+                        .unwrap_or(Finish::Failed)
+                };
+                let answer = match out {
+                    Ok(v) => v["text"].as_str().unwrap_or_default().into(),
+                    Err(_) if end == Finish::Stopped => String::new(),
+                    Err(e) => clean(&e.to_string()),
+                };
+                let _ = tx.send(Event::Answer(answer, rate, end));
+            });
+            input.request_focus();
+        }
     }
     fn server(&mut self, ui: &mut Ui) {
         panel(ui, |ui| {
@@ -2684,6 +2790,7 @@ pub fn open(db: Arc<Manager>, cfg: api::Server) -> Result<()> {
         "Nexus",
         options,
         Box::new(move |cc| {
+            markdown::install_fonts(&cc.egui_ctx);
             cc.egui_ctx.set_visuals(eg::Visuals::light());
             cc.egui_ctx.style_mut(|s| {
                 s.spacing.item_spacing = Vec2::new(10., 8.);

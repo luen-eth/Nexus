@@ -8,6 +8,10 @@ pub(super) struct Conversation {
     pub messages: Messages,
     #[serde(skip)]
     pub input: String,
+    #[serde(default)]
+    pub thinking: u32,
+    #[serde(skip)]
+    pub attachment: Option<PathBuf>,
     pub endings: Vec<Finish>,
 }
 impl Default for Conversation {
@@ -17,6 +21,8 @@ impl Default for Conversation {
             updated: 0,
             messages: Vec::new(),
             input: String::new(),
+            thinking: 0,
+            attachment: None,
             endings: Vec::new(),
         }
     }
@@ -40,7 +46,7 @@ impl Conversation {
         }
     }
     fn empty(&self) -> bool {
-        self.messages.is_empty() && self.input.trim().is_empty()
+        self.messages.is_empty() && self.input.trim().is_empty() && self.attachment.is_none()
     }
     fn save(&self, home: &Path, model: &str) -> Result<()> {
         if self.messages.is_empty() {
