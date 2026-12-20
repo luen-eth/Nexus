@@ -1,29 +1,51 @@
 use super::*;
 
+pub(super) fn follow_sent_message(ui: &mut Ui, pending: &mut bool) {
+    if std::mem::take(pending) {
+        // Residual wheel motion can otherwise undo the jump in this frame.
+        ui.input_mut(|input| input.smooth_scroll_delta.y = 0.);
+        ui.scroll_to_cursor(Some(Align::BOTTOM));
+    }
+}
+
+pub(super) fn back_button(ui: &mut Ui) -> eg::Response {
+    navigation_icon(ui, false)
+}
 pub(super) fn unload_button(ui: &mut Ui) -> eg::Response {
+    navigation_icon(ui, true)
+}
+fn navigation_icon(ui: &mut Ui, unload: bool) -> eg::Response {
+    let (id, hint) = if unload {
+        ("chat-unload", "Unload model and return to model selection")
+    } else {
+        ("chat-back", "Back to models · Keep model loaded")
+    };
     let (_, rect) = ui.allocate_space(Vec2::splat(32.));
-    let response = ui.interact(rect, eg::Id::new("chat-unload"), eg::Sense::click());
-    response.widget_info(|| {
-        eg::WidgetInfo::labeled(
-            eg::WidgetType::Button,
-            ui.is_enabled(),
-            "Unload model and return to model selection",
-        )
-    });
+    let response = ui.interact(rect, eg::Id::new(id), eg::Sense::click());
+    response.widget_info(|| eg::WidgetInfo::labeled(eg::WidgetType::Button, ui.is_enabled(), hint));
     let style = ui.style().interact(&response);
     let ink = style.fg_stroke.color;
     let p = ui.painter();
     p.rect_filled(rect, 8, style.weak_bg_fill);
     let at = |x, y| rect.center() + eg::vec2(x, y);
-    p.add(eg::Shape::convex_polygon(
-        vec![at(0., -7.), at(8., 2.), at(-8., 2.)],
-        ink,
-        Stroke::NONE,
-    ));
-    p.rect_filled(eg::Rect::from_min_max(at(-8., 4.), at(8., 7.)), 1, ink);
+    if unload {
+        p.add(eg::Shape::convex_polygon(
+            vec![at(0., -7.), at(8., 2.), at(-8., 2.)],
+            ink,
+            Stroke::NONE,
+        ));
+        p.rect_filled(eg::Rect::from_min_max(at(-8., 4.), at(8., 7.)), 1, ink);
+    } else {
+        let stroke = Stroke::new(1.9_f32, ink);
+        p.line_segment([at(-7., 0.), at(8., 0.)], stroke);
+        p.add(eg::Shape::line(
+            vec![at(-1., -6.), at(-7., 0.), at(-1., 6.)],
+            stroke,
+        ));
+    }
     response
         .on_hover_cursor(eg::CursorIcon::PointingHand)
-        .on_hover_text("Unload model and return to model selection")
+        .on_hover_text(hint)
 }
 
 fn violet(ui: &Ui) -> C {
@@ -364,6 +386,53 @@ mod tests {
         }
     }
     #[test]
+    fn sending_follows_the_last_message_after_scrolling_up() {
+        let ctx = eg::Context::default();
+        let mut pending = false;
+        let frame = |events, follow: &mut bool| {
+            let mut offset = 0.;
+            let _ = ctx.run(
+                eg::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eg::CentralPanel::default().show(ctx, |ui| {
+                        let shown = eg::ScrollArea::vertical()
+                            .max_height(100.)
+                            .stick_to_bottom(true)
+                            .animated(false)
+                            .show(ui, |ui| {
+                                ui.add_space(800.);
+                                ui.label("Last user message");
+                                follow_sent_message(ui, follow);
+                            });
+                        offset = shown.state.offset.y;
+                    });
+                },
+            );
+            offset
+        };
+        let bottom = frame(vec![], &mut pending);
+        assert!(bottom > 600.);
+        let up = frame(
+            vec![
+                eg::Event::PointerMoved(eg::pos2(50., 50.)),
+                eg::Event::MouseWheel {
+                    unit: eg::MouseWheelUnit::Point,
+                    delta: eg::vec2(0., 8.),
+                    modifiers: Default::default(),
+                },
+            ],
+            &mut pending,
+        );
+        assert!(up < bottom);
+        pending = true;
+        let after = frame(vec![], &mut pending);
+        assert!(!pending);
+        assert!((after - bottom).abs() < 1., "{after} vs {bottom}");
+    }
+    #[test]
     fn profile_names_align_with_or_without_capabilities() {
         let dir = tempfile::tempdir().unwrap();
         for part in [
@@ -493,7 +562,20 @@ async fn chat_back_and_unload() -> Result<()> {
     ] {
         frame(&mut app, vec![]);
         let out = frame(&mut app, vec![]);
-        let pos = if !loaded {
+        let pos = if label == "Back to models" {
+            let back = ctx
+                .read_response(eg::Id::new("chat-back"))
+                .unwrap()
+                .rect
+                .center();
+            let unload = ctx
+                .read_response(eg::Id::new("chat-unload"))
+                .unwrap()
+                .rect
+                .center();
+            assert!(unload.x - back.x > 700. && (unload.y - back.y).abs() < 1.);
+            back
+        } else if !loaded {
             ctx.read_response(eg::Id::new("chat-unload"))
                 .expect("Missing unload icon")
                 .rect

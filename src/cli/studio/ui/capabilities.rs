@@ -97,7 +97,50 @@ fn paint_eye(ui: &Ui, c: eg::Pos2) {
         .circle_stroke(c, 2.65, Stroke::new(1.5_f32, color));
 }
 
-pub(super) fn read_image(path: &Path) -> Result<String> {
+pub(super) struct Attachment {
+    pub data: Vec<u8>,
+    pub thumbnail: Thumbnail,
+}
+#[derive(Serialize, Deserialize)]
+#[serde(transparent)]
+pub(super) struct Thumbnail {
+    png: String,
+    #[serde(skip)]
+    texture: std::cell::OnceCell<Option<eg::TextureHandle>>,
+}
+impl Thumbnail {
+    pub fn show(&self, ui: &mut Ui, bounds: Vec2) {
+        let texture = self.texture.get_or_init(|| {
+            if self.png.len() > 256 * 1024 {
+                return None;
+            }
+            let bytes = STANDARD.decode(&self.png).ok()?;
+            let (w, h) = image::ImageReader::with_format(
+                std::io::Cursor::new(&bytes),
+                image::ImageFormat::Png,
+            )
+            .into_dimensions()
+            .ok()?;
+            if w > 192 || h > 144 {
+                return None;
+            }
+            let rgba = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png)
+                .ok()?
+                .to_rgba8();
+            Some(ui.ctx().load_texture(
+                "chat thumbnail",
+                eg::ColorImage::from_rgba_unmultiplied([w as usize, h as usize], &rgba),
+                eg::TextureOptions::LINEAR,
+            ))
+        });
+        if let Some(tex) = texture {
+            let size = tex.size_vec2();
+            let scale = (bounds.x / size.x).min(bounds.y / size.y);
+            ui.add(eg::Image::new((tex.id(), size * scale)).corner_radius(7));
+        }
+    }
+}
+pub(super) fn read_image(path: &Path) -> Result<Attachment> {
     ensure!(
         fs::metadata(path)?.len() <= 32 * 1024 * 1024,
         "Choose an image up to 32 MB"
@@ -116,7 +159,18 @@ pub(super) fn read_image(path: &Path) -> Result<String> {
         u64::from(w) * u64::from(h) <= 25_000_000,
         "Choose an image up to 25 megapixels"
     );
-    Ok(STANDARD.encode(data))
+    let img = image::load_from_memory(&data)?
+        .thumbnail(192, 144)
+        .to_rgba8();
+    let mut png = std::io::Cursor::new(Vec::new());
+    img.write_to(&mut png, image::ImageFormat::Png)?;
+    Ok(Attachment {
+        data,
+        thumbnail: Thumbnail {
+            png: STANDARD.encode(png.into_inner()),
+            texture: Default::default(),
+        },
+    })
 }
 
 fn pill(ui: &mut Ui, title: &str, menu: bool, active: bool) -> eg::Response {
@@ -179,18 +233,14 @@ pub(super) fn toolbar(
     thinking: bool,
     busy: bool,
     valid: bool,
+    error: &mut String,
 ) -> bool {
     if vision {
-        if let Some(path) = &chat.attachment {
-            let name = path.file_name().unwrap_or_default().to_string_lossy();
+        if let Some(image) = &chat.attachment {
             let remove = ui
                 .horizontal(|ui| {
-                    ui.add_sized(
-                        [ui.available_width() - 90., 23.],
-                        eg::Label::new(name.as_ref()).truncate(),
-                    )
-                    .on_hover_text(name.as_ref());
-                    ui.small_button("Remove").clicked()
+                    image.thumbnail.show(ui, eg::vec2(76., 54.));
+                    ui.small_button("×").on_hover_text("Remove image").clicked()
                 })
                 .inner;
             if remove {
@@ -254,7 +304,10 @@ pub(super) fn toolbar(
                             .add_filter("Image", &["jpg", "jpeg", "png"])
                             .pick_file()
                         {
-                            chat.attachment = Some(file);
+                            match read_image(&file) {
+                                Ok(image) => chat.attachment = Some(image),
+                                Err(e) => *error = e.to_string(),
+                            }
                         }
                     }
                 }
@@ -316,6 +369,28 @@ fn level(n: u32) -> &'static str {
 mod tests {
     use super::*;
     #[test]
+    #[ignore = "Requires Intel NPU, NEXUS_PYTHON and NEXUS_TEST_GEMMA pointing to an OpenVINO Gemma 4 E2B export"]
+    fn gemma_npu_handles_long_history() -> Result<()> {
+        let mut session =
+            Runtime::default().load(std::env::var("NEXUS_TEST_GEMMA")?, Task::Chat, "NPU")?;
+        for count in [50, 210] {
+            let mut messages = vec![];
+            for _ in 0..count {
+                messages.push(json!({"role":"user","content":"What color is the sky?"}));
+                messages.push(json!({"role":"assistant","content":"Blue."}));
+            }
+            messages.push(json!({"role":"user","content":"What is the capital of France? Answer in one word."}));
+            let answer =
+                session.infer(json!({"messages":messages,"max_tokens":18,"fit_history":true}))?;
+            assert!(answer["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_lowercase()
+                .contains("paris"));
+        }
+        Ok(())
+    }
+    #[test]
     fn vision_requires_a_visual_export() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Spec::from_path(dir.path().to_owned());
@@ -358,7 +433,15 @@ mod tests {
                 |ctx| {
                     eg::CentralPanel::default().show(ctx, |ui| {
                         let max = ui.max_rect().right();
-                        assert!(!toolbar(ui, &mut chat, vision, thinking, busy, true));
+                        assert!(!toolbar(
+                            ui,
+                            &mut chat,
+                            vision,
+                            thinking,
+                            busy,
+                            true,
+                            &mut String::new()
+                        ));
                         assert!(ui.min_rect().right() <= max + 1.);
                     });
                 },
@@ -369,11 +452,22 @@ mod tests {
     fn settings_are_local_to_the_conversation() {
         let mut c = Conversation::default();
         c.thinking = 512;
-        c.attachment = Some("photo.jpg".into());
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("photo.png");
+        image::RgbaImage::new(720, 360).save(&path).unwrap();
+        c.attachment = Some(read_image(&path).unwrap());
         let saved = serde_json::to_string(&c).unwrap();
-        assert!(!saved.contains("photo.jpg"));
+        assert!(!saved.contains("photo.png"));
+        assert!(!saved.contains(&c.attachment.as_ref().unwrap().thumbnail.png));
+        let attached = c.attachment.take().unwrap();
+        c.thumbnails.insert(0, attached.thumbnail);
+        let saved = serde_json::to_string(&c).unwrap();
+        assert!(!saved.contains("photo.png") && !saved.contains(&STANDARD.encode(attached.data)));
         let restored: Conversation = serde_json::from_str(&saved).unwrap();
         assert_eq!(restored.thinking, 512);
+        let thumb = STANDARD.decode(&restored.thumbnails[&0].png).unwrap();
+        let decoded = image::load_from_memory(&thumb).unwrap();
+        assert_eq!((decoded.width(), decoded.height()), (192, 96));
         assert!(restored.attachment.is_none());
         assert!(!thinking(&Spec::from_path("qwen2.5-1.5b.gguf".into())));
     }

@@ -596,7 +596,7 @@ mod workspace_tests {
         assert_eq!(execution("NPU", "CPU"), "Preferred NPU · Running on CPU");
     }
     #[test]
-    fn notices_preserve_detail_without_credentials() {
+    fn error_popups_preserve_detail_without_credentials() {
         let msg = format!(
             "{}\nAuthorization: Bearer example\nlast line",
             "x".repeat(400)
@@ -619,14 +619,17 @@ enum Discovery {
 enum Event {
     ChatModel(Result<Option<String>, String>),
     Started,
-    Status(String),
+    Error(String),
+    Managed,
+    Trial(String, String),
+    Retried,
     Discovery(u64, Result<Discovery, String>),
     Audio(Result<String, String>),
     Progress(String, String, u64, bool, Instant),
     Imported(String, Result<hub::Installed, String>),
     Token(String),
     Answer(String, Option<f64>, Finish),
-    Stopped(String),
+    Stopped(Option<String>),
 }
 fn take_submit(events: &mut Vec<eg::Event>) -> bool {
     let mut send = false;
@@ -683,7 +686,9 @@ struct App {
     dark: bool,
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
-    notice: String,
+    error_popup: String,
+    trial_result: Option<(String, String)>,
+    retried: Option<(String, usize)>,
     downloads: Vec<download::Download>,
     inventory: Option<(Instant, Vec<hub::Downloaded>)>,
     #[cfg(windows)]
@@ -727,9 +732,10 @@ impl App {
         std::thread::spawn(move || {
             m.probe();
         });
+        let (history, selection, conversation) = History::resume(&db.home);
         Self {
             logo,
-            history: History::open(&db.home),
+            history,
             updates: updates::Updates::open(&db.home),
             db,
             picking_chat: false,
@@ -739,7 +745,9 @@ impl App {
             dark: false,
             tx,
             rx,
-            notice: String::new(),
+            error_popup: String::new(),
+            trial_result: None,
+            retried: None,
             downloads: vec![],
             inventory: None,
             #[cfg(windows)]
@@ -756,8 +764,8 @@ impl App {
             package: None,
             edit: None,
             trial: None,
-            selection: String::new(),
-            conversation: Default::default(),
+            selection,
+            conversation,
 
             section: 0,
             copied: None,
@@ -781,37 +789,23 @@ impl App {
             online: false,
         }
     }
-    fn job(&mut self, msg: &str, f: impl FnOnce(Arc<Manager>) -> Result<Event> + Send + 'static) {
-        self.notice = msg.into();
+    fn job(&mut self, f: impl FnOnce(Arc<Manager>) -> Result<Event> + Send + 'static) {
+        self.error_popup.clear();
         let tx = self.tx.clone();
         let db = self.db.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(f(db).unwrap_or_else(|e| Event::Status(clean(&format!("{e:#}")))));
+            let _ = tx.send(f(db).unwrap_or_else(|e| Event::Error(clean(&format!("{e:#}")))));
         });
     }
     fn manage(&mut self, slot: Arc<Slot>, load: bool) {
-        self.job(
+        self.job(move |m| {
             if load {
-                "Loading model. The first compile can take several minutes."
+                m.load(&slot)?
             } else {
-                "Releasing model memory…"
-            },
-            move |m| {
-                if load {
-                    m.load(&slot)?
-                } else {
-                    slot.unload(true)
-                }
-                Ok(Event::Status(
-                    if load {
-                        "Model ready"
-                    } else {
-                        "Model unloaded"
-                    }
-                    .into(),
-                ))
-            },
-        )
+                slot.unload(true)
+            }
+            Ok(Event::Managed)
+        })
     }
     fn hardware(&mut self, ui: &mut Ui) {
         let hist = self.samples.lock().unwrap().clone();
@@ -1173,6 +1167,11 @@ impl App {
                 task,
                 Task::Embedding | Task::Image | Task::Speech | Task::Vlm
             );
+            if let Some((model, result)) = &self.trial_result {
+                if model == &spec.id {
+                    ui.label(result);
+                }
+            }
             if text {
                 ui.add(
                     eg::TextEdit::singleline(&mut prompt)
@@ -1183,7 +1182,7 @@ impl App {
             ui.horizontal(|ui| {
                 if primary(ui, "Run") {
                     if (needs_file && file.is_none()) || (text && prompt.trim().is_empty()) {
-                        self.notice = "Provide the required input first".into();
+                        self.error_popup = "Provide the required input first".into();
                         return;
                     }
                     let ext = match task {
@@ -1206,7 +1205,9 @@ impl App {
                     let slot = slot.clone();
                     let file = file.clone();
                     let prompt = prompt.clone();
-                    self.job("Running inference…", move |db| {
+                    self.trial_result = None;
+                    let model = spec.id.clone();
+                    self.job(move |db| {
                         let mut input = json!({"input":prompt,"prompt":prompt});
                         if let Some(p) = file {
                             ensure!(
@@ -1239,9 +1240,10 @@ impl App {
                                 _ => serde_json::to_vec_pretty(&output)?,
                             };
                             fs::write(&p, bytes)?;
-                            Ok(Event::Status(format!("Saved {}", p.display())))
+                            Ok(Event::Trial(model, format!("Saved {}", p.display())))
                         } else {
-                            Ok(Event::Status(
+                            Ok(Event::Trial(
+                                model,
                                 output["text"].as_str().unwrap_or_default().into(),
                             ))
                         }
@@ -1269,20 +1271,13 @@ impl App {
         if repo.is_none() {
             self.results = Some(vec![]);
         }
-        self.job(
-            if repo.is_some() {
-                "Checking files…"
-            } else {
-                "Searching…"
-            },
-            move |_| {
-                let result = match repo {
-                    Some(repo) => hub::inspect(&repo).map(Discovery::Files),
-                    None => hub::search(&query, device).map(Discovery::Results),
-                };
-                Ok(Event::Discovery(id, result.map_err(|e| e.to_string())))
-            },
-        );
+        self.job(move |_| {
+            let result = match repo {
+                Some(repo) => hub::inspect(&repo).map(Discovery::Files),
+                None => hub::search(&query, device).map(Discovery::Results),
+            };
+            Ok(Event::Discovery(id, result.map_err(|e| e.to_string())))
+        });
     }
     fn install_package(&mut self, p: hub::Package, choice: String) {
         let tx = self.tx.clone();
@@ -1291,7 +1286,7 @@ impl App {
             choice.clone(),
             p.size(&choice).unwrap_or(0),
         ));
-        self.job("", move |m| {
+        self.job(move |m| {
             let mut last = Instant::now();
             let mut current = String::new();
             let result = p.install(&m.home.join("models"), &choice, |file, done, cached| {
@@ -1624,9 +1619,9 @@ impl App {
                                     self.tab = 4;
                                 }
                                 self.section = 2;
-                                self.notice = "Saved to library".into()
+                                self.error_popup.clear()
                             }
-                            Err(e) => self.notice = e.to_string(),
+                            Err(e) => self.error_popup = e.to_string(),
                         }
                     }
                     if ui.button("Cancel").clicked() {
@@ -1682,7 +1677,7 @@ impl App {
                         self.searching = false;
                         self.results = None;
                         self.package = None;
-                        self.notice.clear();
+                        self.error_popup.clear();
                     } else {
                         self.discover(q);
                     }
@@ -1691,7 +1686,7 @@ impl App {
                     self.request += 1;
                     self.searching = false;
                     self.package = None;
-                    self.notice.clear();
+                    self.error_popup.clear();
                     self.results = None;
                     self.search.clear();
                 }
@@ -1909,24 +1904,17 @@ impl App {
     fn chat_model(&mut self, slot: Arc<Slot>, load: bool) {
         self.chat_transition = true;
         self.picking_chat = true;
-        self.job(
-            if load {
-                "Loading model…"
+        self.job(move |db| {
+            let result = if load {
+                db.load(&slot)
+                    .map(|_| Some(slot.spec.lock().unwrap().id.clone()))
+                    .map_err(|e| clean(&format!("{e:#}")))
             } else {
-                "Releasing model memory…"
-            },
-            move |db| {
-                let result = if load {
-                    db.load(&slot)
-                        .map(|_| Some(slot.spec.lock().unwrap().id.clone()))
-                        .map_err(|e| clean(&format!("{e:#}")))
-                } else {
-                    slot.unload(true);
-                    Ok(None)
-                };
-                Ok(Event::ChatModel(result))
-            },
-        );
+                slot.unload(true);
+                Ok(None)
+            };
+            Ok(Event::ChatModel(result))
+        });
     }
     fn chat(&mut self, ui: &mut Ui) {
         let mut options: Vec<_> = self
@@ -2027,22 +2015,20 @@ impl App {
             self.selection = first.spec.id.clone();
         }
         ui.horizontal(|ui| {
-            if ui
-                .add_enabled(!self.busy, Button::new("←  Back to models"))
-                .on_hover_text("Keep the model loaded and return to model selection")
-                .clicked()
-            {
+            if ui.add_enabled(!self.busy, chat_view::back_button).clicked() {
                 self.picking_chat = true;
             }
-            if let Ok(slot) = self.db.get(&self.selection) {
-                if slot.ready()
-                    && ui
-                        .add_enabled(!self.busy, chat_view::unload_button)
-                        .clicked()
-                {
-                    self.chat_model(slot, false);
+            right(ui, |ui| {
+                if let Ok(slot) = self.db.get(&self.selection) {
+                    if slot.ready()
+                        && ui
+                            .add_enabled(!self.busy, chat_view::unload_button)
+                            .clicked()
+                    {
+                        self.chat_model(slot, false);
+                    }
                 }
-            }
+            });
         });
         if self.picking_chat {
             return;
@@ -2066,10 +2052,16 @@ impl App {
         let thinking = capabilities::thinking(&active.spec);
         let mut resume = false;
         panel(ui, |ui| {
-            let height = (ui.ctx().screen_rect().height() - 443.).max(132.);
+            let preview_height = if vision && self.conversation.attachment.is_some() {
+                62.
+            } else {
+                0.
+            };
+            let height = (ui.ctx().screen_rect().height() - 443. - preview_height).max(100.);
             eg::ScrollArea::vertical()
                 .id_salt(("chat history", &self.conversation.id))
                 .stick_to_bottom(true)
+                .animated(false)
                 .max_height(height)
                 .show(ui, |ui| {
                     ui.set_min_height(height);
@@ -2085,6 +2077,12 @@ impl App {
                     for (i, (role, text, rate)) in self.conversation.messages.iter().enumerate() {
                         ui.push_id(i, |ui| {
                             if role == "user" {
+                                if let Some(image) = self.conversation.thumbnails.get(&i) {
+                                    ui.horizontal(|ui| {
+                                        right(ui, |ui| image.show(ui, eg::vec2(112., 84.)))
+                                    });
+                                    ui.add_space(2.);
+                                }
                                 chat_view::question(ui, text);
                             } else {
                                 chat_view::reply(ui, &active.spec, text);
@@ -2106,6 +2104,14 @@ impl App {
                                 }
                                 ui.horizontal_wrapped(|ui| {
                                     chat_view::actions(ui, *rate, text);
+                                    if self.retried.as_ref().is_some_and(|(id, index)| {
+                                        id == &self.conversation.id && *index == i
+                                    }) {
+                                        label(
+                                            ui,
+                                            "Thinking budget reached · Retried with Thinking off",
+                                        );
+                                    }
                                     match self.conversation.endings.get(i / 2) {
                                         Some(Finish::Stopped) => label(ui, "Stopped"),
                                         Some(Finish::Failed) => label(ui, "Request failed"),
@@ -2126,6 +2132,7 @@ impl App {
                             ui.add_space(10.);
                         });
                     }
+                    chat_view::follow_sent_message(ui, &mut self.conversation.scroll_to_latest);
                 });
         });
         let id = ui.make_persistent_id(("composer", &self.conversation.id));
@@ -2215,6 +2222,7 @@ impl App {
             thinking,
             self.busy,
             valid,
+            &mut self.error_popup,
         );
         if self.busy {
             if send {
@@ -2228,17 +2236,12 @@ impl App {
                 return;
             };
             let image = if vision && !resume {
-                if let Some(path) = &self.conversation.attachment {
-                    match capabilities::read_image(path) {
-                        Ok(bytes) => Some(bytes),
-                        Err(e) => {
-                            self.notice = e.to_string();
-                            return;
-                        }
-                    }
-                } else {
-                    None
-                }
+                self.conversation.attachment.take().map(|attachment| {
+                    self.conversation
+                        .thumbnails
+                        .insert(self.conversation.messages.len(), attachment.thumbnail);
+                    STANDARD.encode(attachment.data)
+                })
             } else {
                 None
             };
@@ -2257,21 +2260,16 @@ impl App {
                 },
                 None,
             ));
-            let history = self
-                .conversation
-                .messages
-                .iter()
-                .map(|(role, text, _)| json!({"role":role,"content":text}))
-                .collect::<Vec<_>>();
+            let history = self.conversation.prompt_messages();
             self.conversation
                 .messages
                 .push(("assistant".into(), String::new(), None));
-            let mut request =
-                json!({"messages":history,"max_tokens":512+budget,"thinking_budget":budget});
+            let mut request = json!({"messages":history,"fit_history":true,"max_tokens":512+budget,"thinking_budget":budget});
             if let Some(image) = image {
                 request["image"] = json!(image);
-                self.conversation.attachment = None;
             }
+            self.conversation.scroll_to_latest = true;
+            ui.ctx().request_repaint();
             self.conversation.updated = chrono::Utc::now().timestamp_micros();
             self.save_chat();
             self.busy = true;
@@ -2287,9 +2285,7 @@ impl App {
                 };
                 let out = db.infer(&slot, request, emit);
                 if out.as_ref().is_ok_and(|v| v["direct_retry"] == true) {
-                    let _ = tx.send(Event::Status(
-                        "Thinking budget reached · Retried with Thinking off".into(),
-                    ));
+                    let _ = tx.send(Event::Retried);
                 }
                 let rate = out
                     .as_ref()
@@ -2336,7 +2332,7 @@ impl App {
                             match self.addr.parse() {
                                 Ok(a) => Some(a),
                                 Err(_) => {
-                                    self.notice = "Enter an IPv4 address and port".into();
+                                    self.error_popup = "Enter an IPv4 address and port".into();
                                     return;
                                 }
                             }
@@ -2351,7 +2347,7 @@ impl App {
                             && self.lan
                             && (self.config.cert.is_none() || self.config.key.is_none())
                         {
-                            self.notice = "Choose the certificate and key files".into();
+                            self.error_popup = "Choose the certificate and key files".into();
                             return;
                         }
                         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -2364,13 +2360,9 @@ impl App {
                                 let _ = events.send(Event::Started);
                             })
                             .await;
-                            let _ = events.send(Event::Stopped(
-                                res.err()
-                                    .map(|e| e.to_string())
-                                    .unwrap_or("Server stopped".into()),
-                            ));
+                            let _ = events.send(Event::Stopped(res.err().map(|e| e.to_string())));
                         });
-                        self.notice = "Starting server…".into();
+                        self.error_popup.clear();
                     }
                 });
             });
@@ -2458,7 +2450,7 @@ impl App {
                             ui.ctx().copy_text(config);
                             self.copied = Some(("MCP", Instant::now()));
                         }
-                        Err(err) => self.notice = err.to_string(),
+                        Err(err) => self.error_popup = err.to_string(),
                     }
                 }
             });
@@ -2514,20 +2506,27 @@ impl eframe::App for App {
                                 .switch(&mut self.conversation, &self.selection, &id);
                             self.selection = id;
                             self.picking_chat = false;
-                            self.notice.clear();
+                            self.error_popup.clear();
                         }
-                        Ok(None) => self.notice = "Model unloaded".into(),
-                        Err(e) => self.notice = e,
+                        Ok(None) => {}
+                        Err(e) => self.error_popup = e,
                     }
                 }
                 Event::Started => {
                     self.online = true;
-                    self.notice = "Server started".into()
                 }
-                Event::Status(s) => self.notice = s,
+                Event::Error(s) => self.error_popup = s,
+                Event::Managed => {}
+                Event::Trial(model, output) => self.trial_result = Some((model, output)),
+                Event::Retried => {
+                    self.retried = Some((
+                        self.conversation.id.clone(),
+                        self.conversation.messages.len().saturating_sub(1),
+                    ))
+                }
                 Event::Audio(result) => {
                     self.audio.running = false;
-                    self.notice.clear();
+                    self.error_popup.clear();
                     self.audio.output = result.unwrap_or_else(|err| format!("Audio error • {err}"));
                 }
                 Event::Discovery(id, result) => {
@@ -2537,12 +2536,11 @@ impl eframe::App for App {
                     self.searching = false;
                     match result {
                         Ok(Discovery::Results(v)) => {
-                            self.notice = format!("{} search results", v.len());
                             self.results = Some(v);
                             self.package = None;
                         }
                         Ok(Discovery::Files(pkg)) => {
-                            self.notice.clear();
+                            self.error_popup.clear();
                             if !pkg
                                 .options
                                 .iter()
@@ -2554,7 +2552,7 @@ impl eframe::App for App {
                             self.selected_file.clear();
                             self.package = Some(pkg);
                         }
-                        Err(err) => self.notice = err,
+                        Err(err) => self.error_popup = err,
                     }
                 }
                 Event::Progress(repo, file, done, cached, now) => {
@@ -2572,12 +2570,11 @@ impl eframe::App for App {
                     let s = match result {
                         Ok(s) => s,
                         Err(e) => {
-                            self.notice = format!("{repo} • {e}");
+                            self.error_popup = format!("{repo} • {e}");
                             continue;
                         }
                     };
 
-                    self.notice = "Download complete. Review settings and save.".into();
                     self.device = hub::Device::for_path(&s.spec().path);
                     self.section = 2;
                     self.edit = Some(s.spec().clone());
@@ -2602,7 +2599,9 @@ impl eframe::App for App {
                 Event::Stopped(s) => {
                     self.stop = None;
                     self.online = false;
-                    self.notice = s
+                    if let Some(error) = s {
+                        self.error_popup = error;
+                    }
                 }
             }
         }
@@ -2624,7 +2623,7 @@ impl eframe::App for App {
                     ui.label(Text::new("Nexus").size(23.).strong().color(C::WHITE));
                 });
                 let compact =
-                    ui.available_height() < 570. || (self.tab == 1 && ui.available_height() < 700.);
+                    ui.available_height() < 570. || (self.tab == 1 && ui.available_height() < 810.);
                 ui.add_space(if compact { 6. } else { 29. });
                 ui.label(Text::new("WORKSPACE").size(11.).color(SOFT));
                 ui.add_space(6.);
@@ -2807,60 +2806,35 @@ impl eframe::App for App {
                             }
                         });
                 }
-                if !self.notice.is_empty() && !(self.tab == 1 && self.notice == "Model ready") {
-                    let note = clean(&self.notice);
-                    let ok = matches!(
-                        note.as_str(),
-                        "Model ready"
-                            | "Saved to library"
-                            | "Model unloaded"
-                            | "Server started"
-                            | "Server stopped"
-                    ) || note.ends_with("search results");
-                    let t = ctx.data_mut(|d| {
-                        *d.get_temp_mut_or_insert_with(eg::Id::new(("notice", &note)), Instant::now)
-                    });
-                    if ok && t.elapsed() > Duration::from_secs(4) {
-                        self.notice.clear();
-                        ctx.data_mut(|d| d.remove::<Instant>(eg::Id::new(("notice", &note))));
-                    } else {
-                        eg::Area::new("notification".into())
-                            .order(eg::Order::Foreground)
-                            .anchor(eg::Align2::RIGHT_TOP, [-18., 12.])
-                            .show(ctx, |ui| {
-                                Frame::popup(ui.style()).show(ui, |ui| {
-                                    ui.set_width(345.);
-                                    ui.horizontal(|ui| {
-                                        ui.add_sized(
-                                            [256., 24.],
-                                            eg::Label::new(note.lines().next().unwrap_or("Notice"))
-                                                .truncate(),
-                                        )
-                                        .on_hover_text(short(&note));
-                                        if ui.small_button("Dismiss").clicked() {
-                                            self.notice.clear();
-                                        }
-                                    });
-                                    if !ok {
-                                        ui.collapsing("Details", |ui| {
-                                            if ui.small_button("Copy details").clicked() {
-                                                ui.ctx().copy_text(note.clone());
-                                            }
-                                            eg::ScrollArea::vertical().max_height(210.).show(
-                                                ui,
-                                                |ui| {
-                                                    ui.add(
-                                                        eg::Label::new(&note)
-                                                            .selectable(true)
-                                                            .wrap(),
-                                                    );
-                                                },
-                                            );
-                                        });
+                if !self.error_popup.is_empty() {
+                    let note = clean(&self.error_popup);
+                    eg::Area::new("notification".into())
+                        .order(eg::Order::Foreground)
+                        .anchor(eg::Align2::RIGHT_TOP, [-18., 12.])
+                        .show(ctx, |ui| {
+                            Frame::popup(ui.style()).show(ui, |ui| {
+                                ui.set_width(345.);
+                                ui.horizontal(|ui| {
+                                    ui.add_sized(
+                                        [256., 24.],
+                                        eg::Label::new(note.lines().next().unwrap_or("Notice"))
+                                            .truncate(),
+                                    )
+                                    .on_hover_text(short(&note));
+                                    if ui.small_button("Dismiss").clicked() {
+                                        self.error_popup.clear();
                                     }
                                 });
+                                ui.collapsing("Details", |ui| {
+                                    if ui.small_button("Copy details").clicked() {
+                                        ui.ctx().copy_text(note.clone());
+                                    }
+                                    eg::ScrollArea::vertical().max_height(210.).show(ui, |ui| {
+                                        ui.add(eg::Label::new(&note).selectable(true).wrap());
+                                    });
+                                });
                             });
-                    }
+                        });
                 }
                 eg::ScrollArea::vertical()
                     .id_salt(self.tab)
@@ -2888,6 +2862,17 @@ impl eframe::App for App {
                         _ => self.server(ui),
                     });
             });
+        if self.tab == 1 {
+            if let Err(e) =
+                self.history
+                    .remember(&self.db.home, &self.selection, &self.conversation)
+            {
+                self.error_popup = format!("Could not remember the selected conversation · {e}");
+            }
+        }
+        if self.busy && ctx.input(|input| input.viewport().close_requested()) {
+            self.save_chat();
+        }
     }
 }
 pub fn open(db: Arc<Manager>, cfg: api::Server) -> Result<()> {

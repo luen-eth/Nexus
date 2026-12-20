@@ -11,7 +11,12 @@ pub(super) struct Conversation {
     #[serde(default)]
     pub thinking: u32,
     #[serde(skip)]
-    pub attachment: Option<PathBuf>,
+    pub attachment: Option<capabilities::Attachment>,
+    #[serde(default, skip_serializing_if = "std::collections::BTreeMap::is_empty")]
+    pub thumbnails: std::collections::BTreeMap<usize, capabilities::Thumbnail>,
+    #[serde(skip)]
+    pub scroll_to_latest: bool,
+    #[serde(default)]
     pub endings: Vec<Finish>,
 }
 impl Default for Conversation {
@@ -23,11 +28,26 @@ impl Default for Conversation {
             input: String::new(),
             thinking: 0,
             attachment: None,
+            thumbnails: Default::default(),
+            scroll_to_latest: false,
             endings: Vec::new(),
         }
     }
 }
 impl Conversation {
+    pub fn prompt_messages(&self) -> Vec<Value> {
+        self.messages
+            .chunks(2)
+            .enumerate()
+            .filter(|(i, pair)| {
+                pair.len() == 1
+                    || (!matches!(self.endings.get(*i), Some(Finish::Failed))
+                        && !pair[1].1.trim().is_empty())
+            })
+            .flat_map(|(_, pair)| pair.iter())
+            .map(|(role, text, _)| json!({"role":role,"content":text}))
+            .collect()
+    }
     fn title(&self) -> String {
         let source = self
             .messages
@@ -67,6 +87,7 @@ pub(super) struct History {
     last: std::collections::HashMap<String, String>,
     delete: Option<String>,
     warning: bool,
+    remembered: Option<(String, String)>,
 }
 impl History {
     pub fn open(home: &Path) -> Self {
@@ -109,7 +130,59 @@ impl History {
                 .resize(chat.messages.len() / 2, Finish::Stopped);
             h.entries.push((model, chat));
         }
+        // Directory order is arbitrary. Rebuild the per-model index on every start,
+        // including upgrades from versions that only persisted individual chats.
+        h.entries
+            .sort_by(|(_, a), (_, b)| (a.updated, &a.id).cmp(&(b.updated, &b.id)));
+        for (model, chat) in &h.entries {
+            h.last.insert(model.clone(), chat.id.clone());
+        }
         h
+    }
+    pub fn resume(home: &Path) -> (Self, String, Conversation) {
+        let mut history = Self::open(home);
+        let saved = fs::read(home.join("chat-session.json"))
+            .ok()
+            .and_then(|data| serde_json::from_slice::<(String, String)>(&data).ok());
+        let active = saved.as_ref().and_then(|(model, id)| {
+            history
+                .entries
+                .iter()
+                .position(|(name, chat)| name == model && &chat.id == id)
+        });
+        let (model, chat) = if let Some((name, _)) = saved.as_ref().filter(|(_, id)| id.is_empty())
+        {
+            // An explicit New chat must stay empty after a restart.
+            (name.clone(), Conversation::default())
+        } else if let Some(index) = active {
+            history.entries.swap_remove(index)
+        } else {
+            history.entries.pop().unwrap_or_default()
+        };
+        history.last.remove(&model);
+        history.remembered = saved;
+        (history, model, chat)
+    }
+    pub fn remember(&mut self, home: &Path, model: &str, chat: &Conversation) -> Result<()> {
+        let id = if chat.messages.is_empty() {
+            ""
+        } else {
+            chat.id.as_str()
+        };
+        if model.is_empty()
+            || self
+                .remembered
+                .as_ref()
+                .is_some_and(|(m, c)| m == model && c == id)
+        {
+            return Ok(());
+        }
+        let mut file = tempfile::NamedTempFile::new_in(home)?;
+        serde_json::to_writer(&mut file, &(model, id))?;
+        file.flush()?;
+        file.persist(home.join("chat-session.json"))?;
+        self.remembered = Some((model.to_owned(), id.to_owned()));
+        Ok(())
     }
     pub fn archive(&mut self, current: &mut Conversation, model: &str) {
         self.last.remove(model);
@@ -149,14 +222,19 @@ impl History {
 impl App {
     pub(super) fn save_chat(&mut self) {
         if let Err(e) = self.conversation.save(&self.db.home, &self.selection) {
-            self.notice = format!("Chat not saved · {e}");
+            self.error_popup = format!("Chat not saved · {e}");
         }
     }
     pub(super) fn chat_sidebar(&mut self, ui: &mut Ui) {
         ui.separator();
+        let total = self.history.entries.len() + usize::from(!self.conversation.empty());
         ui.horizontal(|ui| {
-            ui.label(Text::new("CHAT HISTORY").size(11.).color(SOFT))
-                .on_hover_text("Saved on this computer. Right-click a conversation to delete it.");
+            ui.label(
+                Text::new(format!("CHAT HISTORY  ·  {total}"))
+                    .size(11.)
+                    .color(SOFT),
+            )
+            .on_hover_text("Saved on this computer. Right-click a conversation to delete it.");
         });
         if self.history.warning {
             ui.label(
@@ -265,11 +343,12 @@ impl App {
                             fs::remove_file(self.db.home.join("chats").join(format!("{id}.json")))
                         {
                             if e.kind() != std::io::ErrorKind::NotFound {
-                                self.notice = format!("Could not delete chat · {e}");
+                                self.error_popup = format!("Could not delete chat · {e}");
                                 return;
                             }
                         }
                         self.history.entries.retain(|(_, c)| c.id != id);
+                        self.history.last.retain(|_, value| value != &id);
                         if self.conversation.id == id {
                             self.conversation = Default::default();
                         }
@@ -282,6 +361,24 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn failed_turns_stay_visible_but_never_enter_the_next_prompt() {
+        let chat = Conversation {
+            messages: vec![
+                ("user".into(), "first".into(), None),
+                ("assistant".into(), "answer".into(), None),
+                ("user".into(), "failed question".into(), None),
+                ("assistant".into(), "MAX_PROMPT_LEN".into(), None),
+                ("user".into(), "next".into(), None),
+            ],
+            endings: vec![Finish::Complete, Finish::Failed],
+            ..Default::default()
+        };
+        let prompt = chat.prompt_messages();
+        assert_eq!(prompt.len(), 3);
+        assert_eq!(prompt[2]["content"], "next");
+        assert_eq!(chat.messages.len(), 5);
+    }
     #[test]
     fn new_chat_and_restart_keep_separate_threads() -> Result<()> {
         let dir = tempfile::tempdir()?;
@@ -314,6 +411,60 @@ mod tests {
         assert_eq!(chat.messages[1].2, Some(42.));
         assert_eq!(chat.endings, [Finish::Complete]);
         assert!(chat.input.is_empty());
+        Ok(())
+    }
+    #[test]
+    fn resume_after_upgrade_restores_old_records_and_latest_per_model() -> Result<()> {
+        let temp = tempfile::tempdir()?;
+        let home = temp.path();
+        let dir = home.join("chats");
+        fs::create_dir(&dir)?;
+        let mut ids = vec![];
+        for (model, updated) in [("b", 30), ("a", 10), ("a", 20)] {
+            let id = uuid::Uuid::new_v4().to_string();
+            let legacy = json!([model,{"id":id,"updated":updated,"messages":[["user","test",null],["assistant","answer",12.0]],"endings":["Complete"]}]);
+            fs::write(dir.join(format!("{id}.json")), serde_json::to_vec(&legacy)?)?;
+            ids.push(id);
+        }
+        let (mut h, mut model, mut chat) = History::resume(home);
+        assert_eq!(chat.id, ids[0]);
+        assert_eq!(h.entries.len(), 2);
+        assert_eq!(chat.thinking, 0);
+        h.switch(&mut chat, &model, "a");
+        model = "a".into();
+        assert_eq!(chat.id, ids[2]);
+        h.select(&ids[1], &mut chat, &mut model);
+        h.remember(home, &model, &chat)?;
+        let (mut h, model, mut chat) = History::resume(home);
+        assert_eq!(chat.id, ids[1]);
+        assert_eq!(h.entries.len(), 2);
+        h.archive(&mut chat, &model);
+        h.remember(home, &model, &chat)?;
+        let (h, model, chat) = History::resume(home);
+        assert!(chat.empty());
+        assert_eq!(model, "a");
+        assert_eq!(h.entries.len(), 3);
+        assert!(!h.last.contains_key("a"));
+        fs::write(home.join("chat-session.json"), b"broken")?;
+        assert_eq!(History::resume(home).2.id, ids[0]);
+        Ok(())
+    }
+    #[test]
+    #[ignore = "Read-only check of an explicitly selected local Nexus history"]
+    fn verify_local_history() -> Result<()> {
+        let home = PathBuf::from(std::env::var("NEXUS_TEST_CHAT_HOME")?);
+        let count = fs::read_dir(home.join("chats"))?
+            .flatten()
+            .filter(|e| e.path().extension().is_some_and(|x| x == "json"))
+            .count();
+        let (h, _, chat) = History::resume(&home);
+        ensure!(
+            !h.warning
+                && count > 0
+                && h.entries.len() + usize::from(!chat.messages.is_empty()) == count,
+            "Failed to account for all history files"
+        );
+        println!("Restored {count} conversations");
         Ok(())
     }
     #[test]

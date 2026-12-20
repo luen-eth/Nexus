@@ -16,6 +16,7 @@ task = None
 device = None
 vision = False
 thinking_family = None
+prompt_limit = 0
 
 
 def send(**fields):
@@ -44,7 +45,7 @@ def probe():
 
 
 def load(q):
-    global pipe, task, device, vision, thinking_family
+    global pipe, task, device, vision, thinking_family, prompt_limit
     task, device = q["task"], q["device"]
     p = Path(q["path"])
     devices = [device]
@@ -82,7 +83,8 @@ def load(q):
                 if config.get("model_type") == "qwen3":
                     thinking_family = "qwen3"
             cls = gen.VLMPipeline if task == "vlm" or multimodal or vision else gen.LLMPipeline
-            opt = {"MAX_PROMPT_LEN": 512 if task == "chat" else 1024, "MIN_RESPONSE_LEN": 128} if device == "NPU" else {}
+            prompt_limit = 1024 if multimodal or vision or task == "vlm" else 512
+            opt = {"MAX_PROMPT_LEN": prompt_limit, "MIN_RESPONSE_LEN": 128} if device == "NPU" else {}
             if device == "NPU" and thinking_family:
                 opt["MIN_RESPONSE_LEN"] = 1536
             if device == "NPU" and multimodal:
@@ -202,7 +204,49 @@ def reason(history, options):
             "finish_reason": "length" if reached else "stop"}
 
 
+def fit_history(messages, thinking, has_image):
+    # Only shorten the desktop request. Never remove system instructions or the latest turn.
+    if device != "NPU" or len(messages) < 3:
+        return messages
+    tok = pipe.get_tokenizer()
+    turns = [i for i, m in enumerate(messages) if m["role"] == "user"]
+    if len(turns) < 2:
+        return messages
+    prefix = messages[:turns[0]]
+    limit = prompt_limit - (320 if has_image else 0) - 8
+    lo, hi = 0, len(turns) - 1
+    while lo < hi:
+        mid = (lo + hi) // 2
+        candidate = prefix + messages[turns[mid]:]
+        template = tok.apply_chat_template(candidate, True, extra_context={"enable_thinking": thinking})
+        tokens = tok.encode(template, add_special_tokens=False).input_ids.size
+        if tokens <= limit:
+            hi = mid
+        else:
+            lo = mid + 1
+    return prefix + messages[turns[lo]:]
+
+
 def infer(q):
+    if device != "NPU" or task not in ("chat", "vlm"):
+        return generate(q)
+    messages = q.get("messages") or []
+    if q.get("fit_history"):
+        messages = fit_history(messages, bool(q.get("thinking_budget")), bool(q.get("image")))
+    while True:
+        try:
+            return generate({**q, "messages": messages})
+        except RuntimeError as exc:
+            # Visual embeddings are added by the pipeline after tokenization.
+            if "max_prompt_len" not in str(exc).lower():
+                raise
+            turns = [i for i, m in enumerate(messages) if m["role"] == "user"]
+            if not q.get("fit_history") or len(turns) < 2:
+                raise ValueError(f"NPU input exceeds {prompt_limit} tokens. Shorten this message or use a smaller image.") from None
+            messages = messages[:turns[0]] + messages[turns[1:]]
+
+
+def generate(q):
     text = q.get("prompt", "")
     if task in ("chat", "vlm"):
         chunks = []

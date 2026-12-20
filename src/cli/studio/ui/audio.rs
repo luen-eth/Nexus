@@ -188,7 +188,7 @@ impl App {
                             updated.backend="NPU".into();
                             match self.db.register(updated){
                                 Ok(s)=>self.manage(s,true),
-                                Err(e)=>self.notice=e.to_string(),
+                                Err(e)=>self.error_popup=e.to_string(),
                             }
                         }
                     }
@@ -220,7 +220,7 @@ impl App {
                     let slot=slot.clone();
                     self.audio.running=true;
                     self.audio.output.clear();
-                    self.job("Running audio model…",move|db|{
+                    self.job(move|db|{
                         let run=||->Result<String>{
                             let input=if stt{request(file.as_deref().context("Choose a WAV file")?,lang,only_en)?}else{json!({"input":prompt})};
                             if !slot.ready(){db.load(&slot)?;}
