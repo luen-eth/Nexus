@@ -1,0 +1,26 @@
+name: Windows
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 60
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: "3.5"
+      CMAKE_MSVC_RUNTIME_LIBRARY: MultiThreaded
+      LLAMA_STATIC_CRT: "1"
+      LLAMA_LIB_PROFILE: Release
+      _CL_: /MT
+      RUSTFLAGS: "-C target-feature=+crt-static"
+      LIBCLANG_PATH: 'C:\Program Files\LLVM\bin'
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check formatting
+        run: cargo fmt --all -- --check
+      - name: Test the workspace without external hardware
+        run: cargo test --locked --target x86_64-pc-windows-msvc --release --workspace
+      - name: Build Windows desktop with CUDA and Intel NPU support
+        run: cargo build --locked --target x86_64-pc-windows-msvc --release --features cuda --bin nexus
