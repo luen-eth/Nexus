@@ -46,7 +46,9 @@ with tempfile.TemporaryDirectory() as home:
             raise TimeoutError("Server startup exceeded two minutes")
         assert health["model_loaded"], health
         models = request("/v1/models")["data"]
-        assert any(item["id"] == "smoke" for item in models), models
+        slot = next(item for item in models if item["id"] == "smoke")
+        if backend.lower() != "auto":
+            assert slot["device"].lower() == backend.lower(), slot
         result = request("/v1/completions", {"model": "smoke", "prompt": "The capital of France is",
                                              "max_tokens": 8, "stream": False})
         assert result["choices"][0]["text"].strip(), result

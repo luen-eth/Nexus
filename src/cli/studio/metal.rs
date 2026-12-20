@@ -17,7 +17,8 @@ pub fn device() -> Option<LlamaBackendDevice> {
     }
     llama_cpp_2::list_llama_ggml_backend_devices()
         .into_iter()
-        .find(|d| d.backend.eq_ignore_ascii_case("metal"))
+        // ggml 0.1.161 registers the Apple backend as MTL.
+        .find(|d| d.backend.eq_ignore_ascii_case("MTL") || d.backend.eq_ignore_ascii_case("Metal"))
 }
 
 pub struct Model(LlamaModel);

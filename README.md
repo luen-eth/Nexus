@@ -2,7 +2,9 @@
 
 # Nexus
 
-Nexus runs local AI models on Windows and Linux. The Windows desktop combines a Rust and egui interface, CPU and CUDA inference for supported GGUF models, and [nexus-npu](https://github.com/luen-eth/nexus-npu) for Intel AI Boost and OpenVINO models.
+Nexus runs local AI models on Windows, macOS and Linux. The Windows desktop combines a Rust and egui interface, CPU and CUDA inference for supported GGUF models, and [nexus-npu](https://github.com/luen-eth/nexus-npu) for Intel AI Boost and OpenVINO models.
+
+On Apple Silicon, [build Nexus.app](docs/macos.md) for the shared desktop and local server. Auto selects Metal for compatible GGUF models and falls back to CPU if GPU loading fails. CPU mode uses Apple Accelerate.
 
 **[Download the Windows x64 beta](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.1)** · [Windows guide](docs/windows.md) · [Hardware results](docs/windows-validation.md)
 
@@ -122,7 +124,7 @@ CUDA is a **hybrid execution path**. Each projection still copies its input and 
 | **Generation** | Greedy, temperature, top-p, top-k, repetition penalty, per-session seed, multiple EOS/EOT IDs and decoded-text stop strings. |
 | **Serving** | Chat/text completions, SSE, bounded admission and stream buffers, model lifecycle, health and metrics. |
 | **Conversion** | Safetensors/MLX-style shards to GGUF, with tokenizer/configuration import and supported file quantization. |
-| **Other devices** | Metal device probing is optional. Metal, Vulkan and WebGPU inference are unavailable. |
+| **Other devices** | The macOS desktop and its server support Metal inference. The original runtime only probes Metal devices. Vulkan and WebGPU inference are unavailable. |
 
 A successful load means required tensors, dimensions, finite values, context and tokenizer have been validated. There is no synthetic inference fallback. An invalid replacement preserves the serving model. Tied embeddings are used only when a separate output head is absent; a present but unsupported head is an error.
 
