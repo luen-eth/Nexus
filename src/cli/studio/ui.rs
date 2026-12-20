@@ -11,6 +11,7 @@ const MINT: C = C::from_rgb(62, 206, 171);
 const NAV: C = C::from_rgb(19, 23, 43);
 const SOFT: C = C::from_rgb(172, 181, 210);
 mod audio;
+mod download;
 mod images;
 mod keys;
 const TABS: [&str; 6] = ["Dashboard", "Chat", "Models", "Server", "Audio", "Images"];
@@ -489,7 +490,8 @@ enum Event {
     Status(String),
     Discovery(u64, Result<Discovery, String>),
     Audio(Result<String, String>),
-    Imported(hub::Installed),
+    Progress(String, String, u64, bool, Instant),
+    Imported(String, Result<hub::Installed, String>),
     Token(String),
     Answer(String, Option<f64>),
     Stopped(String),
@@ -503,6 +505,7 @@ struct App {
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     notice: String,
+    downloads: Vec<download::Download>,
     images: images::Images,
     audio: audio::Audio,
     request: u64,
@@ -549,6 +552,7 @@ impl App {
             tx,
             rx,
             notice: String::new(),
+            downloads: vec![],
             images: Default::default(),
             audio: audio::Audio::default(),
             request: 0,
@@ -1279,19 +1283,41 @@ impl App {
                     if f.ends_with(".gguf") {
                         label(ui,"Only the verified variant is available. Longer contexts use more VRAM.");
                     }
-                    if primary(ui, "Download selected file") {
+                    if self.downloads.iter().any(|d| d.repo == pkg.repo) {
+                        label(ui, "Download in progress");
+                    } else if primary(ui, "Download selected file") {
                         let p = pkg.clone();
                         let choice = f.clone();
                         let tx = self.tx.clone();
-                        self.job("Starting download…", move |m| {
+                        self.downloads.push(download::Download::new(
+                            p.repo.clone(),
+                            choice.clone(),
+                            p.size(&choice).unwrap_or(0),
+                        ));
+                        self.job("", move |m| {
                             let mut last = Instant::now();
-                            let model = p.install(&m.home.join("models"), &choice, |msg| {
-                                if last.elapsed().as_millis() > 200 {
-                                    let _ = tx.send(Event::Status(msg));
-                                    last = Instant::now();
-                                }
-                            })?;
-                            Ok(Event::Imported(model))
+                            let mut current = String::new();
+                            let result =
+                                p.install(&m.home.join("models"), &choice, |file, done, cached| {
+                                    let now = Instant::now();
+                                    if file != current
+                                        || now.duration_since(last).as_millis() >= 250
+                                    {
+                                        current = file.to_owned();
+                                        let _ = tx.send(Event::Progress(
+                                            p.repo.clone(),
+                                            current.clone(),
+                                            done,
+                                            cached,
+                                            now,
+                                        ));
+                                        last = now;
+                                    }
+                                });
+                            Ok(Event::Imported(
+                                p.repo,
+                                result.map_err(|e| short(&format!("{e:#}"))),
+                            ))
                         });
                         keep = false
                     }
@@ -1719,7 +1745,21 @@ impl eframe::App for App {
                         Err(err) => self.notice = err,
                     }
                 }
-                Event::Imported(s) => {
+                Event::Progress(repo, file, done, cached, now) => {
+                    if let Some(d) = self.downloads.iter_mut().find(|d| d.repo == repo) {
+                        d.update(file, done, cached, now);
+                    }
+                }
+                Event::Imported(repo, result) => {
+                    self.downloads.retain(|d| d.repo != repo);
+                    let s = match result {
+                        Ok(s) => s,
+                        Err(e) => {
+                            self.notice = format!("{repo} • {e}");
+                            continue;
+                        }
+                    };
+
                     self.notice = "Download complete. Review settings and save.".into();
                     self.edit = Some(s.spec().clone());
                     self.installed = Some(s);
@@ -1921,6 +1961,18 @@ impl eframe::App for App {
                     });
                 });
                 ui.add_space(12.);
+                if !self.downloads.is_empty() {
+                    ctx.request_repaint_after(Duration::from_millis(125));
+                    eg::ScrollArea::vertical()
+                        .id_salt("model downloads")
+                        .max_height(160.)
+                        .auto_shrink([false, true])
+                        .show(ui, |ui| {
+                            for d in &self.downloads {
+                                d.show(ui);
+                            }
+                        });
+                }
                 if !self.notice.is_empty() {
                     ui.horizontal_wrapped(|ui| {
                         if ui.small_button("Dismiss").clicked() {

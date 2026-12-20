@@ -393,7 +393,7 @@ impl Package {
         &self,
         dir: &Path,
         choice: &str,
-        mut notify: impl FnMut(String),
+        mut notify: impl FnMut(&str, u64, bool),
     ) -> Result<Installed> {
         ensure!(
             approved().iter().any(|m| m.repo == self.repo
@@ -421,8 +421,10 @@ impl Package {
             "Invalid filename"
         );
         fs::create_dir_all(dir)?;
+        let mut completed = 0u64;
         if root.is_dir() {
             for f in &self.files {
+                notify(name(f), completed, true);
                 let path = root.join(name(f));
                 ensure!(
                     path.canonicalize()?.starts_with(dir.canonicalize()?)
@@ -431,12 +433,13 @@ impl Package {
                 );
                 if let Some(expected) = f["sha256"].as_str() {
                     let mut sha = Sha256::new();
-                    std::io::copy(&mut fs::File::open(path)?, &mut sha)?;
+                    std::io::copy(&mut fs::File::open(&path)?, &mut sha)?;
                     ensure!(
                         format!("{:x}", sha.finalize()) == expected,
                         "Cached weight checksum mismatch"
                     );
                 }
+                completed += path.metadata()?.len();
             }
         } else {
             fs::create_dir(&stage)?;
@@ -472,12 +475,9 @@ impl Package {
                         dst.write_all(&buf[..count])?;
                         sha.update(&buf[..count]);
                         written += count as u64;
-                        notify(format!(
-                            "{n}   {:.1} / {:.1} MB",
-                            written as f64 / 1e6,
-                            total as f64 / 1e6
-                        ))
+                        notify(n, completed + written, false);
                     }
+                    completed += written;
                     if total > 0 {
                         ensure!(written == total, "Incomplete download")
                     }
@@ -567,7 +567,13 @@ fn hub_download() -> Result<()> {
                 .iter()
                 .find(|s| s.ends_with("yolov8n.onnx"))
                 .context("Missing detector")?;
-            let installed = pkg.install(temp.path(), f, |_| {})?;
+            let mut bytes = 0;
+            let installed = pkg.install(temp.path(), f, |file, done, cached| {
+                assert_eq!(file, f);
+                assert!(!cached && done > bytes);
+                bytes = done;
+            })?;
+            assert_eq!(Some(bytes), pkg.size(f));
             let m = installed.spec();
             let db = Manager::open(temp.path().into(), Runtime::new("missing"))?;
             ensure!(db.register(m.clone()).is_err());
