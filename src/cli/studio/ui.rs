@@ -12,6 +12,7 @@ const NAV: C = C::from_rgb(19, 23, 43);
 const SOFT: C = C::from_rgb(172, 181, 210);
 mod audio;
 mod chat_header;
+mod chat_view;
 mod download;
 mod images;
 mod keys;
@@ -1906,32 +1907,33 @@ impl App {
             })
             .collect();
         let Some(first) = options.first() else {
-            panel(ui, |u| {
-                title(u, "Choose a chat model");
-                for slot in self.db.list() {
+            let profiles: Vec<_> = self
+                .db
+                .list()
+                .into_iter()
+                .filter_map(|slot| {
                     let spec = slot.spec.lock().unwrap().clone();
                     if spec.task != Task::Chat {
-                        continue;
+                        return None;
                     }
-                    u.horizontal_wrapped(|u| {
-                        u.label(chat_header::title_for(&spec.id));
-                        let loading = slot.status.lock().unwrap().phase == "Loading";
-                        if u.add_enabled(
-                            !loading && !self.busy,
-                            Button::new(if loading { "Loading…" } else { "Load & chat" }),
-                        )
-                        .clicked()
-                        {
-                            self.conversation.swap(
-                                &mut self.sessions,
-                                std::mem::replace(&mut self.selection, spec.id.clone()),
-                                &spec.id,
-                            );
-                            self.manage(slot, true);
-                        }
-                    });
+                    let loading = slot.status.lock().unwrap().phase == "Loading";
+                    Some((slot, spec, loading))
+                })
+                .collect();
+            let loading = profiles.iter().any(|(_, _, loading)| *loading);
+            panel(ui, |u| {
+                let browse = chat_view::heading(u, profiles.len());
+                for (slot, spec, pending) in profiles {
+                    if chat_view::profile(u, &spec, pending, !loading && !self.busy) {
+                        self.conversation.swap(
+                            &mut self.sessions,
+                            std::mem::replace(&mut self.selection, spec.id.clone()),
+                            &spec.id,
+                        );
+                        self.manage(slot, true);
+                    }
                 }
-                if primary(u, "Browse chat models") {
+                if browse {
                     self.section = 0;
                     self.category = hub::Category::Chat;
                     self.search.clear();
@@ -1955,11 +1957,15 @@ impl App {
         if reset {
             self.conversation = Default::default();
         }
+        let active = options
+            .iter()
+            .find(|m| m.spec.id == self.selection)
+            .unwrap_or(first);
         let mut resume = false;
         panel(ui, |ui| {
             let height = (ui.ctx().screen_rect().height() - 376.).max(145.);
             eg::ScrollArea::vertical()
-                .id_salt("chat history")
+                .id_salt(("chat history", &self.selection))
                 .stick_to_bottom(true)
                 .max_height(height)
                 .show(ui, |ui| {
@@ -1975,44 +1981,12 @@ impl App {
                     }
                     for (i, (role, text, rate)) in self.conversation.messages.iter().enumerate() {
                         ui.push_id(i, |ui| {
-                            ui.set_max_width(ui.available_width().min(760.));
                             if role == "user" {
-                                Frame::new()
-                                    .fill(ui.visuals().faint_bg_color)
-                                    .inner_margin(12)
-                                    .corner_radius(10)
-                                    .show(ui, |ui| {
-                                        ui.strong("You");
-                                        ui.add(eg::Label::new(text).wrap().selectable(true));
-                                    });
+                                chat_view::question(ui, text);
                             } else {
-                                ui.strong("Nexus");
-                                for (j, part) in text.split("```").enumerate() {
-                                    if j % 2 == 0 {
-                                        ui.add(eg::Label::new(part.trim()).wrap().selectable(true));
-                                    } else {
-                                        eg::ScrollArea::horizontal().id_salt(j).show(ui, |ui| {
-                                            ui.add(
-                                                eg::Label::new(
-                                                    Text::new(part.trim_end()).monospace(),
-                                                )
-                                                .extend()
-                                                .selectable(true),
-                                            );
-                                        });
-                                    }
-                                }
+                                chat_view::reply(ui, &active.spec, text);
                                 ui.horizontal_wrapped(|ui| {
-                                    label(
-                                        ui,
-                                        rate.map_or_else(
-                                            || "— tok/s".into(),
-                                            |v| format!("{v:.2} tok/s"),
-                                        ),
-                                    );
-                                    if ui.small_button("Copy").clicked() {
-                                        ui.ctx().copy_text(text.clone());
-                                    }
+                                    chat_view::actions(ui, *rate, text);
                                     match self.conversation.endings.get(i / 2) {
                                         Some(Finish::Stopped) => label(ui, "Stopped"),
                                         Some(Finish::Failed) => label(ui, "Request failed"),
