@@ -46,6 +46,11 @@ pub fn guess(path: &Path) -> Task {
         Task::Speech
     } else if path.join("model_index.json").exists() {
         Task::Image
+    } else if path
+        .join("openvino_text_embeddings_per_layer_model.xml")
+        .is_file()
+    {
+        Task::Chat
     } else if path.join("openvino_vision_embeddings_model.xml").exists() {
         Task::Vlm
     } else if s.ends_with(".onnx") || s.ends_with(".xml") {

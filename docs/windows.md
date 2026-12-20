@@ -83,7 +83,25 @@ All inference requests require a model ID. The body limit is 32 MiB. This beta u
 
 In **Server**, select **Copy MCP config**. Import the JSON in a trusted client that accepts an `mcpServers` configuration. For other clients, use the installed absolute path to `nexus.exe` as the command and `mcp` as the sole argument. Restart the client after registering models. A separate stdio process reads the registry on startup and loads models on demand. Running the same model in Desktop and MCP consumes memory in each process. The HTTP server may stay off.
 
-The tools are `list_models`, `chat` and `embed`. The last two accept a registered `model` ID and `text`. Chat also accepts `max_tokens` between 1 and 2048.
+Use `list_models` to find each registered ID, task, tool and backend. Pass the ID as `model` to the corresponding tool. The HTTP admin key can load a registered model on its first inference request. User keys can only use models enabled by the operator. Both HTTP and MCP have a 32 MiB request limit including base64 overhead.
+
+| Task | MCP tool and other arguments | HTTP endpoint |
+|---|---|---|
+| Chat | `chat` with text, optional max_tokens | /v1/chat/completions |
+| Embedding | `embed` with text | /v1/embeddings |
+| Recognition | `transcribe` with base64 WAV audio, optional language | /v1/audio/transcriptions |
+| Synthesis | `speech` with text | /v1/audio/speech |
+| Detection | `detect` with base64 JPEG or PNG image | /v1/vision/detect |
+| Image generation | `generate_image` with text | /v1/images/generations |
+| Visual chat | `visual_chat` with text, base64 image, optional max_tokens | /v1/chat/completions |
+| Tensor | `infer` with named numeric inputs | /v1/infer |
+
+Use raw base64 in MCP requests. Speech and image generation return native MCP audio and image blocks. Video catalog links do not have an inference engine.
+Run `python packaging/windows/verify_mcp.py <exe> <fixtures>` with the extended fixtures including `vit_tiny_cls-int8-ov/vit_tiny_cls.xml` and its matching BIN.
+
+## Image playground
+
+Choose **Images** or select **Try** on a supported image catalog entry. Load a local JPEG or PNG for YOLOv8n detection. Boxes show the predicted class and confidence. In **Text to image**, enter a prompt and generate a 512 × 512 PNG with Stable Diffusion. Select **Save PNG** to keep it. Each mode retains its own last preview.
 
 ## Build the Windows setup wizard
 
@@ -122,3 +140,6 @@ py -3.12 packaging/windows/check_setup.py dist/Nexus-0.3.0-beta.2-Windows-x64-Se
 Close Nexus and any Nexus MCP processes before upgrading. In Audio, choose Voice chat, a multilingual Whisper model, a language and a chat model. For Intel NPU, use OpenVINO Whisper base and Qwen2.5-1.5B-Instruct INT4 with NPU selected for each model. Check both device labels after the first reply. Windows reads the response using an installed system voice for the selected language.
 
 Allow desktop apps to use the microphone in Windows privacy settings. Select Start microphone, speak and choose Stop and send. Recording sends automatically after 60 seconds. Cancel or leave Audio to discard a recording. Select Text reply only to mute spoken replies.
+
+
+Gemma 4 E2B is under **Models → NPU → Chat**. Use the OpenVINO INT4 channel-wise export. Choose Chat when importing for text or voice replies. The NPU path is experimental and may produce incorrect text on some devices. To use the same weights on CPU, import the folder again with a different ID and choose CPU. Check the reply device after changing models.

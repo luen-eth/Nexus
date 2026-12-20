@@ -11,7 +11,8 @@ const MINT: C = C::from_rgb(62, 206, 171);
 const NAV: C = C::from_rgb(19, 23, 43);
 const SOFT: C = C::from_rgb(172, 181, 210);
 mod audio;
-const TABS: [&str; 5] = ["Dashboard", "Chat", "Models", "Server", "Audio"];
+mod images;
+const TABS: [&str; 6] = ["Dashboard", "Chat", "Models", "Server", "Audio", "Images"];
 fn label(ui: &mut Ui, value: impl Into<String>) {
     ui.label(
         Text::new(value.into())
@@ -381,6 +382,7 @@ struct App {
     tx: mpsc::Sender<Event>,
     rx: mpsc::Receiver<Event>,
     notice: String,
+    images: images::Images,
     audio: audio::Audio,
     request: u64,
     searching: bool,
@@ -422,6 +424,7 @@ impl App {
             tx,
             rx,
             notice: String::new(),
+            images: Default::default(),
             audio: audio::Audio::default(),
             request: 0,
             searching: false,
@@ -746,7 +749,10 @@ impl App {
                                         self.messages.clear();
                                     }
                                 } else {
-                                    if matches!(v.task, Task::Whisper | Task::Speech) {
+                                    if matches!(v.task, Task::Detect | Task::Image) {
+                                        self.images.select(v.task, v.id.clone());
+                                        self.tab = 5;
+                                    } else if matches!(v.task, Task::Whisper | Task::Speech) {
                                         if !self.audio.running {
                                             self.audio.open_file(v.id.clone());
                                             self.audio.output.clear();
@@ -1050,7 +1056,10 @@ impl App {
                             Ok(_) => {
                                 self.device = hub::Device::for_path(&spec.path);
                                 keep = false;
-                                if matches!(spec.task, Task::Whisper | Task::Speech)
+                                if matches!(spec.task, Task::Detect | Task::Image) {
+                                    self.images.select(spec.task, spec.id.clone());
+                                    self.tab = 5;
+                                } else if matches!(spec.task, Task::Whisper | Task::Speech)
                                     && !self.audio.running
                                 {
                                     self.audio.open_file(spec.id.clone());
@@ -1228,6 +1237,7 @@ impl App {
                 label(ui, "No matching models. Select All or try another search.");
             }
             let mut inspect = None;
+            let mut playground = None;
             for entry in visible {
                 let id = &entry.id;
                 ui.separator();
@@ -1260,11 +1270,28 @@ impl App {
                         if entry.category == hub::Category::Video {
                             ui.hyperlink_to("Hugging Face", format!("https://huggingface.co/{id}"))
                                 .on_hover_text("Video inference is unavailable in Nexus");
-                        } else if ui.button("View files").clicked() {
-                            inspect = Some(id.clone());
+                        } else {
+                            if ui.button("View files").clicked() {
+                                inspect = Some(id.clone());
+                            }
+                            if matches!(
+                                id.as_str(),
+                                "webml/yolov8n" | "OpenVINO/stable-diffusion-v1-5-int8-ov"
+                            ) && ui.button("Try").clicked()
+                            {
+                                playground = Some(if id.contains("yolo") {
+                                    Task::Detect
+                                } else {
+                                    Task::Image
+                                });
+                            }
                         }
                     });
                 });
+            }
+            if let Some(task) = playground {
+                self.images.select(task, String::new());
+                self.tab = 5;
             }
             if let Some(id) = inspect {
                 self.discover(id);
@@ -1498,7 +1525,7 @@ impl App {
                     }
                 }
             });
-            label(ui, "Tools   /   list_models   ·   chat   ·   embed");
+            label(ui, "Tools   /   list_models   ·   chat   ·   embed   ·   transcribe   ·   speech   ·   detect   ·   generate_image   ·   visual_chat   ·   infer");
         });
         panel(ui, |ui| {
             title(ui, "Access keys");
@@ -1621,7 +1648,7 @@ impl eframe::App for App {
                 ui.add_space(29.);
                 ui.label(Text::new("WORKSPACE").size(11.).color(SOFT));
                 ui.add_space(6.);
-                for i in [0, 1, 4, 2, 3] {
+                for i in [0, 1, 4, 5, 2, 3] {
                     let t = &TABS[i];
                     let (rect, click) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), 43.),
@@ -1673,6 +1700,23 @@ impl eframe::App for App {
                                     stroke,
                                 ));
                             }
+                        }
+                        5 => {
+                            pen.rect_stroke(
+                                eg::Rect::from_center_size(a, Vec2::new(17., 15.)),
+                                3,
+                                stroke,
+                                eg::StrokeKind::Middle,
+                            );
+                            pen.circle_filled(a + eg::vec2(4., -3.), 1.6, ink);
+                            pen.add(eg::Shape::line(
+                                vec![
+                                    a + eg::vec2(-8., 4.),
+                                    a + eg::vec2(-2., -2.),
+                                    a + eg::vec2(6., 6.),
+                                ],
+                                stroke,
+                            ));
                         }
                         4 => {
                             for (x, h) in [(-8., 3.), (-4., 6.), (0., 9.), (4., 5.), (8., 2.)] {
@@ -1777,6 +1821,7 @@ impl eframe::App for App {
                         1 => self.chat(ui),
                         2 => self.models(ui),
                         4 => self.audio_page(ui),
+                        5 => self.image_page(ui),
                         _ => self.server(ui),
                     });
             });

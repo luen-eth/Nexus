@@ -65,8 +65,9 @@ tempfile = "3.0"
 tempfile = "3.0"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
-nexus-npu = { git="https://github.com/luen-eth/nexus-npu", tag="v0.1.2", features=["full"] }
+nexus-npu = { path="desktop/nexus-npu", features=["full"] }
 eframe = {version="0.31.1", default-features=false, features=["glow","default_fonts"]}
+image = { version="0.25.10", default-features=false, features=["png","jpeg"] }
 rfd = "0.15"
 rodio = { version = "0.20.1", default-features = false, features = ["wav"] }
 hound = "3.5"

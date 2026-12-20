@@ -2090,6 +2090,8 @@ dependencies = [
  "num-traits",
  "png",
  "tiff",
+ "zune-core",
+ "zune-jpeg",
 ]
 
 [[package]]
@@ -2644,6 +2646,7 @@ dependencies = [
  "futures-util",
  "half",
  "hound",
+ "image",
  "libc",
  "llama-cpp-2",
  "metal",
@@ -2688,7 +2691,6 @@ dependencies = [
 [[package]]
 name = "nexus-npu"
 version = "0.1.2"
-source = "git+https://github.com/luen-eth/nexus-npu?tag=v0.1.2#f26f8d4125b2cc449eb09a73afe38a1b6b3245ec"
 dependencies = [
  "anyhow",
  "base64 0.22.1",

@@ -10,7 +10,11 @@ pub const CATALOG: [(&str, &str); 1] = [(
     "Chat  /  GGUF  /  Try Q8_0 on CPU",
 )];
 #[cfg(windows)]
-pub const CATALOG: [(&str, &str); 26] = [
+pub const CATALOG: [(&str, &str); 27] = [
+    (
+        "OpenVINO/gemma-4-E2B-it-int4-cw-ov",
+        "Chat  /  Gemma 4 E2B  /  INT4  /  Experimental NPU",
+    ),
     ("OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov", "Chat  /  INT4"),
     ("OpenVINO/Qwen3-0.6B-int4-ov", "Chat  /  INT4"),
     ("OpenVINO/Qwen3-1.7B-int4-ov", "Chat  /  INT4"),
@@ -557,6 +561,14 @@ impl Package {
         }
         if ir && spec.path.is_dir() {
             spec.task = super::manager::guess(&spec.path);
+        }
+        if cfg!(windows)
+            && self
+                .repo
+                .eq_ignore_ascii_case("OpenVINO/gemma-4-E2B-it-int4-cw-ov")
+        {
+            spec.backend = "NPU".into();
+            spec.id = "Gemma-4-E2B-IT-NPU".into();
         }
         Ok(spec)
     }

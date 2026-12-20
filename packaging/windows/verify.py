@@ -98,6 +98,7 @@ def fixtures():
     for backend in ("CPU", "CUDA", "NPU"):
         yield backend.lower(), "SmolLM2.gguf", backend, "chat"
     if args.extended:
+        yield "vit", "vit_tiny_cls-int8-ov/vit_tiny_cls.xml", "CPU", "tensor"
         yield "speech", "speech-t5-tts-ov", "Auto", "speech"
         yield "vlm", "Qwen3-VL-2B-Instruct-int4-ov", "CPU", "vlm"
         yield "image", "stable-diffusion-v1-5-int8-ov", "CPU", "image"
@@ -164,6 +165,13 @@ try:
     assert "4" in "".join(p.choices[0].delta.content or "" for p in stream)
     manage("lfm", "unload")
     if args.extended:
+        # Admin can start an unloaded model by ID. Ordinary keys keep their loaded-only scope.
+        data = {"model": "vit", "inputs": {"image": [[[[0] * 224] * 224] * 3]}}
+        assert requests.post(url + "/v1/infer", headers=user, json=data, timeout=10).status_code == 409
+        tensor = requests.post(url + "/v1/infer", headers=admin, json=data, timeout=60)
+        tensor.raise_for_status()
+        assert len(tensor.json()["outputs"][0][0]) == 1000
+        manage("vit", "unload")
         manage("speech")
         speech = client.audio.speech.create(model="speech", voice="alloy", input="Hello from Nexus.", response_format="wav")
         assert speech.content.startswith(b"RIFF") and len(speech.content) > 1000

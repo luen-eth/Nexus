@@ -291,7 +291,7 @@ async fn dispatch(State(st): State<Shared>, req: Request) -> Response {
             _ => error(Code::INTERNAL_SERVER_ERROR, "Worker error"),
         };
     }
-    if !slot.ready() {
+    if !slot.ready() && !admin {
         return error(Code::CONFLICT, "Model is not loaded");
     }
     let task = slot.spec.lock().unwrap().task;
@@ -410,7 +410,13 @@ async fn dispatch(State(st): State<Shared>, req: Request) -> Response {
             };
             send(msg)
         };
-        let result = db.infer(&slot, v, |s| !stream || frame(s, false));
+        // Preserve the inference key's loaded-only scope. Admin calls may wake any registered task.
+        let result = (|| {
+            if admin && !slot.ready() {
+                db.load(&slot)?;
+            }
+            db.infer(&slot, v, |s| !stream || frame(s, false))
+        })();
         if unload {
             slot.unload(true)
         }

@@ -291,6 +291,13 @@ impl App {
         }
         for group in [&mut chats, &mut ears] {
             group.sort_by_key(|s| match s.backend.as_str() {
+                "NPU"
+                    if s.path
+                        .join("openvino_text_embeddings_per_layer_model.xml")
+                        .is_file() =>
+                {
+                    3
+                }
                 "NPU" => 0,
                 "Auto"
                     if !s
@@ -349,6 +356,15 @@ impl App {
                     }
                 });
             });
+            if chats.iter().any(|s| {
+                s.id == v.chat
+                    && s.backend == "NPU"
+                    && s.path
+                        .join("openvino_text_embeddings_per_layer_model.xml")
+                        .is_file()
+            }) {
+                label(ui,"Experimental NPU support • If replies are garbled, select the CPU version of Gemma or Qwen on NPU.");
+            }
             v.draw(ui);
             let ready = !v.recognition.is_empty() && !v.chat.is_empty();
             let mut submit = None;
@@ -462,6 +478,7 @@ impl App {
                 };
                 let mut choices = vec![("Speech", "OpenVINO/whisper-base-fp16-ov"), ("Chat", chat)];
                 if cfg!(windows) {
+                    choices.push(("Chat", "OpenVINO/gemma-4-E2B-it-int4-cw-ov"));
                     choices.push(("Chat", "OpenVINO/LFM2.5-1.2B-Instruct-int4-gq-ov"));
                 }
                 for (kind, repo) in choices {
@@ -518,7 +535,12 @@ fn npu_conversation() -> Result<()> {
         };
         let mut s = Spec::from_path(path);
         s.id = id.into();
-        s.backend = "NPU".into();
+        s.backend = if id == "chat" && std::env::var_os("NEXUS_TEST_CHAT_CPU").is_some() {
+            "CPU"
+        } else {
+            "NPU"
+        }
+        .into();
         db.register(s)?;
     }
     for (lang, sentence) in [
@@ -546,7 +568,21 @@ fn npu_conversation() -> Result<()> {
             match u {
                 Update::Answer(q, a, devices) => {
                     println!("{lang} {devices} {q} => {a}");
-                    assert_eq!(devices.matches("NPU").count(), 2);
+                    assert!(devices.contains("Speech • NPU"));
+                    assert!(devices.contains(
+                        if std::env::var_os("NEXUS_TEST_CHAT_CPU").is_some() {
+                            "Chat • CPU"
+                        } else {
+                            "Chat • NPU"
+                        }
+                    ));
+                    if std::env::var_os("NEXUS_TEST_CAPITALS").is_some() {
+                        assert!(a.to_lowercase().contains(if lang == "tr" {
+                            "ankara"
+                        } else {
+                            "paris"
+                        }));
+                    }
                     assert!(!q.is_empty() && !a.is_empty());
                 }
                 Update::Done(Some(bytes)) => {
