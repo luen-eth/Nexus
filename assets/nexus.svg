@@ -1,0 +1,30 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="1024" height="1024">
+  <title>Nexus</title>
+  <defs>
+    <linearGradient id="tile" x2=".82" y2="1">
+      <stop stop-color="#6250f4"/><stop offset=".5" stop-color="#3932ae"/><stop offset="1" stop-color="#141650"/>
+    </linearGradient>
+    <radialGradient id="halo" cx="0" cy=".95" r=".86">
+      <stop stop-color="#257ef8"/><stop offset="1" stop-color="#4354ff" stop-opacity="0"/>
+    </radialGradient>
+    <linearGradient id="edge" x2=".4" y2="1">
+      <stop stop-color="#c6c8ff"/><stop offset=".45" stop-color="#8586ff"/><stop offset="1" stop-color="#353881"/>
+    </linearGradient>
+    <linearGradient id="left" x2=".27" y2="1">
+      <stop offset=".1" stop-color="#127cdd"/><stop offset=".56" stop-color="#36e7e4"/><stop offset="1" stop-color="#85ffda"/>
+    </linearGradient>
+    <linearGradient id="right" x2=".2" y2="1">
+      <stop stop-color="#affff3"/><stop offset=".43" stop-color="#4be4ff"/><stop offset=".92" stop-color="#2857c9"/>
+    </linearGradient>
+    <linearGradient id="band" x2=".5" y2="1">
+      <stop stop-color="white"/><stop offset=".58" stop-color="#f3f6ff"/><stop offset="1" stop-color="#ced7ff"/>
+    </linearGradient>
+    <path id="base" d="M128 3 C186 3 213 3 234 23 S253 72 253 128 C253 186 253 213 233 234 S184 253 128 253 C70 253 43 253 22 233 S3 184 3 128 C3 70 3 43 23 22 S72 3 128 3Z"/>
+  </defs>
+  <use href="#base" fill="url(#tile)"/>
+  <use href="#base" fill="url(#halo)" stroke="url(#edge)" stroke-width="2"/>
+  <path fill="url(#left)" d="M52 78Q52 58 72 58L96 75V173Q96 184 86 190L60 205Q52 209 52 199Z"/>
+  <path fill="url(#right)" d="M204 178Q204 198 184 198L160 181V83Q160 72 170 66L196 51Q204 47 204 57Z"/>
+  <path fill="#141655" opacity=".22" d="M52 96V78Q52 55 75 55H87L96 95V146L65 104Q59 96 52 96ZM204 160V178Q204 201 181 201H169L160 161V110L191 152Q197 160 204 160Z"/>
+  <path fill="url(#band)" d="M52 83V76Q52 51 77 51H84Q99 51 109 65L184 165Q194 178 204 173V180Q204 205 179 205H172Q157 205 147 191L72 91Q62 78 52 83Z"/>
+</svg>
