@@ -279,6 +279,119 @@ impl Installed {
     }
 }
 
+#[derive(Clone)]
+pub struct Downloaded {
+    pub repo: String,
+    pub choice: String,
+    pub folder: PathBuf,
+    pub size: u64,
+}
+// Older installations can have several profiles pointing at one model.
+pub fn include_saved(rows: &mut Vec<Downloaded>, spec: &Spec) {
+    let path = &spec.path;
+    if !path.exists()
+        || path
+            .components()
+            .any(|part| part.as_os_str().to_string_lossy().ends_with(".partial"))
+        || rows.iter().any(|r| path.starts_with(&r.folder))
+    {
+        return;
+    }
+    fn model_bytes(path: &Path, depth: usize) -> u64 {
+        let Ok(m) = path.symlink_metadata() else {
+            return 0;
+        };
+        if m.is_file() {
+            return m.len();
+        }
+        if !m.is_dir() || depth == 0 || path.is_symlink() {
+            return 0;
+        }
+        fs::read_dir(path)
+            .into_iter()
+            .flatten()
+            .flatten()
+            .map(|e| model_bytes(&e.path(), depth - 1))
+            .sum()
+    }
+    let size = model_bytes(path, 4);
+    if size == 0 {
+        return;
+    }
+    let choice = if spec.gguf() {
+        path.file_name()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .into_owned()
+    } else if path
+        .extension()
+        .is_some_and(|e| e.eq_ignore_ascii_case("onnx"))
+    {
+        "ONNX".into()
+    } else {
+        "OpenVINO package".into()
+    };
+    rows.push(Downloaded {
+        repo: spec.id.clone(),
+        folder: path.clone(),
+        choice,
+        size,
+    });
+}
+#[test]
+fn saved_profiles_share_a_download() -> Result<()> {
+    let t = tempfile::tempdir()?;
+    let path = t.path().join("old.onnx");
+    fs::write(&path, [1, 2, 3])?;
+    let mut spec = Spec::from_path(path);
+    let mut rows = vec![];
+    include_saved(&mut rows, &spec);
+    spec.id = "alternate".into();
+    include_saved(&mut rows, &spec);
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].size, 3);
+    Ok(())
+}
+pub fn downloaded(dir: &Path) -> Vec<Downloaded> {
+    approved()
+        .iter()
+        .filter_map(|m| {
+            let p = inspect(&m.repo).ok()?;
+            let folder = p.folder(dir, &m.choice);
+            if !folder.is_dir()
+                || !p.files.iter().all(|f| {
+                    let path = folder.join(name(f));
+                    path.metadata()
+                        .is_ok_and(|v| v.is_file() && Some(v.len()) == f["size"].as_u64())
+                })
+            {
+                return None;
+            }
+            Some(Downloaded {
+                repo: m.repo.clone(),
+                choice: m.choice.clone(),
+                folder,
+                size: p.size(&m.choice)?,
+            })
+        })
+        .collect()
+}
+#[test]
+fn disk_inventory_ignores_partial_and_wrong_sizes() -> Result<()> {
+    let temp = tempfile::tempdir()?;
+    let p = inspect("bartowski/SmolLM2-135M-Instruct-GGUF")?;
+    let choice = &p.options[0];
+    let root = p.folder(temp.path(), choice);
+    fs::create_dir(temp.path().join("test.partial"))?;
+    fs::create_dir(&root)?;
+    let file = fs::File::create(root.join(choice))?;
+    assert!(downloaded(temp.path()).is_empty());
+    file.set_len(p.size(choice).unwrap())?;
+    let rows = downloaded(temp.path());
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].folder, root);
+    Ok(())
+}
 fn first_shard(n: &str) -> Option<(&str, usize)> {
     let (base, count) = n.strip_suffix(".gguf")?.rsplit_once("-00001-of-")?;
     let total = count.parse::<usize>().ok()?;
@@ -389,6 +502,19 @@ impl Package {
         (total > 0).then_some(total)
     }
 
+    fn folder(&self, dir: &Path, choice: &str) -> PathBuf {
+        let ir = choice == "OpenVINO package";
+        dir.join(format!(
+            "{}-{}-{}",
+            self.repo.replace('/', "--"),
+            &self.rev[..10],
+            if ir {
+                "ov".into()
+            } else {
+                format!("{:x}", Sha256::digest(choice.as_bytes()))[..8].to_string()
+            }
+        ))
+    }
     pub fn install(
         &self,
         dir: &Path,
@@ -404,16 +530,7 @@ impl Package {
         );
         let client = client()?;
         let ir = choice == "OpenVINO package";
-        let root = dir.join(format!(
-            "{}-{}-{}",
-            self.repo.replace('/', "--"),
-            &self.rev[..10],
-            if ir {
-                "ov".into()
-            } else {
-                format!("{:x}", Sha256::digest(choice.as_bytes()))[..8].to_string()
-            }
-        ));
+        let root = self.folder(dir, choice);
         let stage = dir.join(format!("{}.partial", uuid::Uuid::new_v4()));
         let filename = if ir { "" } else { choice };
         ensure!(

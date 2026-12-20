@@ -14,6 +14,48 @@ pub const LONG: usize = 1_048_576;
 pub const LENGTHS: [usize; 12] = [
     512, 1024, 2048, 4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, LONG,
 ];
+// Read model metadata only. CUDA placement and the VRAM budget are independent limits.
+pub fn context_limit(path: &Path) -> Option<usize> {
+    use std::io::Read;
+    let mut input = BufReader::new(fs::File::open(path).ok()?).take(128 * 1024 * 1024);
+    let mut reader = nexus::gguf::GgufReader::new();
+    reader.read_header(&mut input).ok()?;
+    reader.read_metadata(&mut input).ok()?;
+    let meta = reader.metadata();
+    let arch = meta
+        .get("general.architecture")
+        .and_then(|v| v.as_str())
+        .unwrap_or("llama");
+    let value = meta.get(&format!("{arch}.context_length"))?;
+    let n = value
+        .as_u32()
+        .map(u64::from)
+        .or_else(|| value.as_u64())
+        .or_else(|| value.as_i32().and_then(|v| v.try_into().ok()))?;
+    usize::try_from(n).ok().filter(|n| *n > 0)
+}
+pub fn lengths(limit: usize) -> Vec<usize> {
+    let max = limit.min(LONG) / 256 * 256;
+    let mut values: Vec<_> = LENGTHS.into_iter().filter(|n| *n <= max).collect();
+    if max >= 512 && !values.contains(&max) {
+        values.push(max);
+    }
+    values
+}
+#[derive(Default)]
+pub struct Limits(Option<(PathBuf, Option<usize>)>);
+impl Limits {
+    pub fn get(&mut self, path: &Path) -> Option<usize> {
+        if let Some((p, n)) = &self.0 {
+            if p == path {
+                return *n;
+            }
+        }
+        let limit = context_limit(path);
+        self.0 = Some((path.to_owned(), limit));
+        limit
+    }
+}
 const FIRST: &str = "qwen4-35b-a3b-gsq-rco-iq3_xxs-00001-of-00002.gguf";
 pub fn qwen(path: &Path) -> bool {
     path.file_name()
@@ -341,6 +383,29 @@ fn stream(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn context_options_respect_model_limit() {
+        assert_eq!(lengths(131072).last(), Some(&131072));
+        assert_eq!(lengths(262144).last(), Some(&262144));
+        assert_eq!(lengths(98304).last(), Some(&98304));
+        assert!(lengths(0).is_empty());
+        assert_eq!(lengths(2 * LONG).last(), Some(&LONG));
+    }
+    #[test]
+    #[ignore = "Requires a local GGUF and its known context length"]
+    fn file_context() {
+        let path = PathBuf::from(std::env::var_os("NEXUS_TEST_GGUF").unwrap());
+        let limit = std::env::var("NEXUS_TEST_LIMIT")
+            .unwrap()
+            .parse::<usize>()
+            .unwrap();
+        assert_eq!(context_limit(&path), Some(limit));
+        let mut s = Spec::from_path(path);
+        s.context = Some(limit);
+        assert!(s.validate().is_ok());
+        s.context = Some(limit + 256);
+        assert!(s.validate().is_err());
+    }
     #[test]
     fn memory_separates_mapped_weights() {
         let s = memory("CUDA0 1024 512 512\nHost 3072 768 256").unwrap();

@@ -136,7 +136,16 @@ impl Spec {
             );
         }
         if self.gguf() {
-            ensure!(self.task == Task::Chat, "GGUF requires Chat")
+            ensure!(self.task == Task::Chat, "GGUF requires Chat");
+            #[cfg(windows)]
+            {
+                let max = llama::context_limit(&self.path)
+                    .context("Missing or invalid GGUF context length")?;
+                ensure!(
+                    self.window() <= max,
+                    "Model supports at most {max} tokens. Edit the conversation context."
+                );
+            }
         }
         Ok(())
     }
@@ -666,7 +675,16 @@ mod tests {
     fn strict_gguf_cannot_route_to_npu() -> Result<()> {
         let d = tempfile::tempdir()?;
         let p = d.path().join("model.gguf");
-        fs::write(&p, b"")?;
+        let mut header = b"GGUF".to_vec();
+        header.extend(3u32.to_le_bytes());
+        header.extend(0u64.to_le_bytes());
+        header.extend(1u64.to_le_bytes());
+        let key = b"llama.context_length";
+        header.extend((key.len() as u64).to_le_bytes());
+        header.extend(key);
+        header.extend(4u32.to_le_bytes());
+        header.extend(8192u32.to_le_bytes());
+        fs::write(&p, header)?;
         let mut s = Spec::from_path(p);
         s.backend = "NPU".into();
         let db = Manager::open(d.path().into(), Runtime::new("missing"))?;

@@ -506,6 +506,9 @@ struct App {
     rx: mpsc::Receiver<Event>,
     notice: String,
     downloads: Vec<download::Download>,
+    inventory: Option<(Instant, Vec<hub::Downloaded>)>,
+    #[cfg(windows)]
+    limits: llama::Limits,
     images: images::Images,
     audio: audio::Audio,
     request: u64,
@@ -553,6 +556,9 @@ impl App {
             rx,
             notice: String::new(),
             downloads: vec![],
+            inventory: None,
+            #[cfg(windows)]
+            limits: Default::default(),
             images: Default::default(),
             audio: audio::Audio::default(),
             request: 0,
@@ -1046,6 +1052,134 @@ impl App {
             },
         );
     }
+    fn install_package(&mut self, p: hub::Package, choice: String) {
+        let tx = self.tx.clone();
+        self.downloads.push(download::Download::new(
+            p.repo.clone(),
+            choice.clone(),
+            p.size(&choice).unwrap_or(0),
+        ));
+        self.job("", move |m| {
+            let mut last = Instant::now();
+            let mut current = String::new();
+            let result = p.install(&m.home.join("models"), &choice, |file, done, cached| {
+                let now = Instant::now();
+                if file != current || now.duration_since(last).as_millis() >= 250 {
+                    current = file.to_owned();
+                    let _ = tx.send(Event::Progress(
+                        p.repo.clone(),
+                        current.clone(),
+                        done,
+                        cached,
+                        now,
+                    ));
+                    last = now;
+                }
+            });
+            Ok(Event::Imported(
+                p.repo,
+                result.map_err(|e| short(&format!("{e:#}"))),
+            ))
+        });
+    }
+    fn downloaded_models(&mut self, ui: &mut Ui) {
+        if self
+            .inventory
+            .as_ref()
+            .is_none_or(|(t, _)| t.elapsed() > Duration::from_secs(5))
+        {
+            let mut rows = hub::downloaded(&self.db.home.join("models"));
+            for slot in self.db.list() {
+                let spec = slot.spec.lock().unwrap().clone();
+                hub::include_saved(&mut rows, &spec);
+            }
+            self.inventory = Some((Instant::now(), rows));
+        }
+        let rows = self
+            .inventory
+            .as_ref()
+            .unwrap()
+            .1
+            .iter()
+            .filter(|r| {
+                self.device
+                    .matches(hub::Device::for_path(Path::new(&r.choice)))
+            })
+            .cloned()
+            .collect::<Vec<_>>();
+        let slots = self.db.list();
+        let mut selected = None;
+        panel(ui, |ui| {
+            ui.horizontal(|ui| {
+                title(ui, &format!("Downloaded models    {}", rows.len()));
+                let size = rows.iter().map(|r| r.size).sum::<u64>();
+                right(ui, |ui| {
+                    label(ui, format!("{:.2} GB on disk", size as f64 / 1e9))
+                });
+            });
+            if rows.is_empty() {
+                label(ui, "Completed downloads will appear here.");
+            }
+            for r in rows {
+                ui.separator();
+                let profiles = slots
+                    .iter()
+                    .filter(|s| s.spec.lock().unwrap().path.starts_with(&r.folder))
+                    .collect::<Vec<_>>();
+                let saved = profiles.first().copied();
+                ui.horizontal(|ui| {
+                    brand::show(ui, Path::new(&r.choice), &r.repo);
+                    let width = (ui.available_width() - 225.).max(100.);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(width, 36.),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.spacing_mut().item_spacing.y = 3.;
+                            ui.add(
+                                eg::Label::new(
+                                    Text::new(r.repo.rsplit('/').next().unwrap_or(&r.repo))
+                                        .strong(),
+                                )
+                                .truncate(),
+                            )
+                            .on_hover_text(r.folder.display().to_string());
+                            label(
+                                ui,
+                                format!(
+                                    "{}   •   {:.2} GB",
+                                    hub::variant(&r.choice),
+                                    r.size as f64 / 1e9
+                                ),
+                            );
+                        },
+                    );
+                    right(ui, |ui| {
+                        if let Some(slot) = saved {
+                            if profiles.iter().any(|s| s.ready()) {
+                                label(ui, "Loaded");
+                            } else if profiles.len() > 1 {
+                                label(ui, format!("{} saved profiles", profiles.len()));
+                            } else if slot.status.lock().unwrap().phase == "Loading" {
+                                ui.spinner();
+                            } else if primary(ui, "Load") {
+                                self.manage(slot.clone(), true);
+                            }
+                        } else if self.downloads.iter().any(|d| d.repo == r.repo) {
+                            ui.spinner();
+                        } else if primary(ui, "Configure") {
+                            selected = Some((r.repo.clone(), r.choice.clone()));
+                        }
+                    });
+                });
+            }
+        });
+        if let Some((id, choice)) = selected {
+            if let Ok(pkg) = hub::inspect(&id) {
+                self.install_package(pkg, choice);
+            }
+        }
+    }
+
     fn models(&mut self, ui: &mut Ui) {
         self.trial(ui);
         #[cfg(windows)]
@@ -1089,6 +1223,7 @@ impl App {
                 Device::Npu => "OpenVINO and ONNX models • Auto uses Intel NPU when supported, otherwise CPU.",
             });
         }
+        self.downloaded_models(ui);
         if let Some(mut spec) = self.edit.take() {
             let mut keep = true;
             panel(ui, |ui| {
@@ -1136,6 +1271,13 @@ impl App {
                 if spec.gguf() {
                     spec.backend = "Auto".into();
                     spec.task = Task::Chat;
+                    let limit = self.limits.get(&spec.path);
+                    let choices = llama::lengths(limit.unwrap_or(0));
+                    if let Some(max) = choices.last() {
+                        if spec.window() > *max {
+                            spec.context = Some(*max);
+                        }
+                    }
                     ui.horizontal_wrapped(|ui| {
                         label(ui, "Conversation context");
                         let n = spec.window();
@@ -1146,14 +1288,21 @@ impl App {
                                 format!("{v} tokens")
                             }
                         };
+                        if choices.is_empty() {
+                            label(ui, "Model context unavailable");
+                            return;
+                        }
                         eg::ComboBox::from_id_salt("gguf-context")
                             .selected_text(fmt(n))
                             .show_ui(ui, |ui| {
-                                for v in llama::LENGTHS {
+                                for v in choices {
                                     ui.selectable_value(&mut spec.context, Some(v), fmt(v));
                                 }
                             });
-                        label(ui, "llama.cpp  /  Auto");
+                        label(
+                            ui,
+                            format!("Model limit {} tokens  •  Auto", limit.unwrap_or(0)),
+                        );
                     });
                     label(ui, self.estimates.get(&spec));
                     label(ui,"File-backed weights use RAM as needed. Actual usage varies with the conversation.");
@@ -1190,7 +1339,12 @@ impl App {
                 self.installed = None;
             }
         }
-        self.list(ui, true);
+        if self.db.list().iter().any(|s| {
+            self.device
+                .matches(hub::Device::for_path(&s.spec.lock().unwrap().path))
+        }) {
+            self.list(ui, true);
+        }
         panel(ui, |ui| {
             title(ui, "Discover");
             ui.horizontal(|ui| {
@@ -1286,39 +1440,7 @@ impl App {
                     if self.downloads.iter().any(|d| d.repo == pkg.repo) {
                         label(ui, "Download in progress");
                     } else if primary(ui, "Download selected file") {
-                        let p = pkg.clone();
-                        let choice = f.clone();
-                        let tx = self.tx.clone();
-                        self.downloads.push(download::Download::new(
-                            p.repo.clone(),
-                            choice.clone(),
-                            p.size(&choice).unwrap_or(0),
-                        ));
-                        self.job("", move |m| {
-                            let mut last = Instant::now();
-                            let mut current = String::new();
-                            let result =
-                                p.install(&m.home.join("models"), &choice, |file, done, cached| {
-                                    let now = Instant::now();
-                                    if file != current
-                                        || now.duration_since(last).as_millis() >= 250
-                                    {
-                                        current = file.to_owned();
-                                        let _ = tx.send(Event::Progress(
-                                            p.repo.clone(),
-                                            current.clone(),
-                                            done,
-                                            cached,
-                                            now,
-                                        ));
-                                        last = now;
-                                    }
-                                });
-                            Ok(Event::Imported(
-                                p.repo,
-                                result.map_err(|e| short(&format!("{e:#}"))),
-                            ))
-                        });
+                        self.install_package(pkg.clone(), f.clone());
                         keep = false
                     }
                 } else {
@@ -1751,6 +1873,11 @@ impl eframe::App for App {
                     }
                 }
                 Event::Imported(repo, result) => {
+                    self.inventory = None;
+                    #[cfg(windows)]
+                    {
+                        self.limits = Default::default();
+                    }
                     self.downloads.retain(|d| d.repo != repo);
                     let s = match result {
                         Ok(s) => s,
@@ -1761,6 +1888,7 @@ impl eframe::App for App {
                     };
 
                     self.notice = "Download complete. Review settings and save.".into();
+                    self.device = hub::Device::for_path(&s.spec().path);
                     self.edit = Some(s.spec().clone());
                     self.installed = Some(s);
                 }
