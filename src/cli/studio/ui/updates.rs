@@ -320,8 +320,20 @@ impl Updates {
                     let dir = self.dir.clone();
                     self.start(move || download(&pkg, &dir).map(Done::Downloaded));
                 }
-            } else if self.settings.last.is_some() && self.error.is_empty() {
-                title(ui, "You're up to date");
+            } else if let Some(pkg) = &self.settings.latest {
+                if pkg.version == Version::parse(CURRENT).unwrap() {
+                    title(ui, "Installed and published versions match");
+                    ui.hyperlink_to(
+                        format!("View or reinstall v{} on GitHub", pkg.version),
+                        format!("{REPO}/tag/v{}", pkg.version),
+                    );
+                } else {
+                    title(ui, "Your installed version is newer");
+                    label(
+                        ui,
+                        format!("Latest compatible release on GitHub  ·  v{}", pkg.version),
+                    );
+                }
             }
             ui.add_space(6.);
             ui.horizontal_wrapped(|ui| {
@@ -395,6 +407,21 @@ mod tests {
         let mut bad = item("2.0.0");
         bad.assets[0].digest = None;
         assert!(latest(vec![bad], &"1.0.0".parse().unwrap()).is_err());
+    }
+    #[test]
+    fn upgrade_from_beta_10_even_when_github_returns_older_tags_first() {
+        let installed: Version = "0.3.0-beta.10".parse().unwrap();
+        let found = latest(
+            vec![
+                item("0.3.0-beta.9"),
+                item("0.3.0-beta.11"),
+                item("0.3.0-beta.10"),
+            ],
+            &installed,
+        )
+        .unwrap();
+        assert!(found.version > installed);
+        assert_eq!(found.version.to_string(), "0.3.0-beta.11");
     }
     #[test]
     fn opt_in_and_daily_cache() {
