@@ -9,6 +9,14 @@ use std::path::Path;
 use std::sync::{Arc, OnceLock};
 
 static LLAMA_BACKEND: OnceLock<Result<LlamaBackend, String>> = OnceLock::new();
+/// Share llama.cpp's process-wide initialization between GGUF tokenization and inference.
+pub fn llama_backend() -> Result<&'static LlamaBackend, String> {
+    LLAMA_BACKEND
+        .get_or_init(|| LlamaBackend::init().map_err(|e| e.to_string()))
+        .as_ref()
+        .map_err(Clone::clone)
+}
+
 #[derive(Debug)]
 enum Implementation {
     Hf(Box<tokenizers::Tokenizer>),
@@ -101,10 +109,7 @@ impl ExactTokenizer {
                         .into(),
                 );
             }
-            let backend = LLAMA_BACKEND
-                .get_or_init(|| LlamaBackend::init().map_err(|e| e.to_string()))
-                .as_ref()
-                .map_err(Clone::clone)?;
+            let backend = llama_backend()?;
             let model = LlamaModel::load_from_file(
                 backend,
                 path,

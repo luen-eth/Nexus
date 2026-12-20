@@ -15,7 +15,7 @@ pub struct Spec {
     pub idle: u64,
 }
 #[cfg(target_os = "macos")]
-pub const MODES: [&str; 2] = ["Auto", "CPU"];
+pub const MODES: [&str; 3] = ["Auto", "Metal", "CPU"];
 #[cfg(windows)]
 pub const MODES: [&str; 5] = ["Auto", "CPU", "CUDA", "NPU", "Hybrid"];
 pub const TASKS: [Task; 8] = [
@@ -141,6 +141,8 @@ pub fn remaining(idle: u64, elapsed: u64) -> Option<u64> {
     (idle != 0).then(|| idle.saturating_mul(60).saturating_sub(elapsed))
 }
 enum Engine {
+    #[cfg(target_os = "macos")]
+    Metal(super::metal::Model),
     Native(Box<InferenceEngine>),
     Ov(Session),
 }
@@ -257,6 +259,9 @@ impl Manager {
                 host.refresh_cpu_all();
                 host.refresh_memory();
                 *d = json!({"CPU":{"name":host.cpus().first().map(|c|c.brand()).unwrap_or("CPU"),"architecture":std::env::consts::ARCH, "memory_bytes":host.total_memory()}});
+                if let Some(device) = super::metal::device() {
+                    d["Metal"] = json!({"name":device.description,"backend":device.backend,"memory_bytes":device.memory_total});
+                }
             }
             #[cfg(windows)]
             {
@@ -317,10 +322,24 @@ impl Manager {
         let mode = s.backend.to_ascii_uppercase();
         #[cfg(target_os = "macos")]
         ensure!(
-            matches!(mode.as_str(), "AUTO" | "CPU" | "CPU-SIMD"),
-            "This macOS build supports CPU inference only"
+            matches!(mode.as_str(), "AUTO" | "CPU" | "CPU-SIMD") || mode == "METAL" && s.gguf(),
+            "Choose Auto or CPU, or use Metal with a supported GGUF model"
         );
         if s.gguf() {
+            ensure!(
+                fs::metadata(&s.path)?.len() < free,
+                "Insufficient available RAM"
+            );
+            #[cfg(target_os = "macos")]
+            if matches!(mode.as_str(), "AUTO" | "METAL") {
+                match super::metal::Model::load(&s.path) {
+                    Ok(model) => return Ok((Engine::Metal(model), "Metal".into())),
+                    Err(err) if mode == "METAL" => {
+                        return Err(err.context("Metal model load failed"))
+                    }
+                    Err(err) => tracing::warn!("Metal unavailable, using CPU: {err}"),
+                }
+            }
             let b = match mode.as_str() {
                 "CUDA" if cfg!(feature = "cuda") => BackendType::Cuda,
                 "AUTO" | "CPU" | "CPU-SIMD" => BackendType::CpuSimd,
@@ -331,10 +350,6 @@ impl Manager {
                 max_seq_len: 2048,
                 ..Default::default()
             }));
-            ensure!(
-                fs::metadata(&s.path)?.len() < free,
-                "Insufficient available RAM"
-            );
             e.load_model(&s.path)?;
             return Ok((
                 Engine::Native(Box::new(e)),
@@ -467,6 +482,8 @@ impl Manager {
                 w.stream(data, &mut emit)
             }
             Engine::Native(e) => native(e, &data, emit),
+            #[cfg(target_os = "macos")]
+            Engine::Metal(model) => model.infer(&data, emit),
         };
         let task = slot.spec.lock().unwrap().task;
         let mut s = slot.status.lock().unwrap();
