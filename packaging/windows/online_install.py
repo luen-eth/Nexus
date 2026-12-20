@@ -2,12 +2,28 @@
 import ctypes
 import hashlib
 import json
+import os
 from pathlib import Path
 import shutil
 import sys
 import time
 import urllib.request
 import zipfile
+
+
+def progress(phase, done, total):
+    target = os.environ.get("NEXUS_UPDATE_PROGRESS")
+    if not target:
+        return
+    pct = min(100, done * 100 // max(1, total))
+    path = Path(target)
+    tmp = path.with_suffix(".tmp")
+    try:
+        tmp.write_text(f"{phase} {pct}", encoding="ascii")
+        tmp.replace(path)
+    except OSError:
+        # A status file must never interrupt a transaction.
+        pass
 
 
 def log(message):
@@ -52,6 +68,7 @@ def download(asset, folder):
                         raise ValueError("Archive exceeds expected size")
                     sha.update(chunk)
                     out.write(chunk)
+                    progress("component", received, size)
                     if size > 8_000_000 and received * 100 >= mark * size:
                         log(f"  {received * 100 // size}%  {received / 1e6:.1f} / {size / 1e6:.1f} MB")
                         mark += 10
@@ -69,11 +86,45 @@ def commit(dest, files, backup):
     # Keep previous versions until all replacements succeed, including locked DLL failures.
     changed = []
     try:
-        for rel, source in files.items():
+        updating = bool(os.environ.get("NEXUS_UPDATE_PROGRESS"))
+        # Windows permits renaming a running executable but not overwriting it.
+        # Prepare the replacement on the same volume before swapping it last.
+        exe = Path("nexus.exe")
+        items = list(files.items())
+        if updating:
+            items.sort(key=lambda item: item[0] == exe)
+        progress("patch", 0, len(items))
+        for i, (rel, source) in enumerate(items, 1):
             target = dest / rel
             if not target.resolve().is_relative_to(dest) or target.is_symlink():
                 raise ValueError("Invalid destination: " + str(target))
             target.parent.mkdir(parents=True, exist_ok=True)
+            if updating and rel == exe:
+                previous = dest / ".nexus-previous.exe"
+                replacement = dest / ".nexus-incoming.exe"
+                if previous.exists() or previous.is_symlink():
+                    raise OSError("Previous Nexus update is still active")
+                with replacement.open("xb") as out:
+                    try:
+                        with source.open("rb") as src:
+                            shutil.copyfileobj(src, out)
+                    except Exception:
+                        out.close()
+                        replacement.unlink(missing_ok=True)
+                        raise
+                try:
+                    if digest(replacement) != digest(source):
+                        raise ValueError("Corrupt staged executable")
+                    target.rename(previous)
+                    try:
+                        replacement.rename(target)
+                    except Exception:
+                        previous.rename(target)
+                        raise
+                finally:
+                    replacement.unlink(missing_ok=True)
+                progress("patch", i, len(items))
+                continue
             old = None
             if target.exists():
                 if not target.is_file():
@@ -84,6 +135,7 @@ def commit(dest, files, backup):
             changed.append((target, old))
             if source is not None:
                 shutil.copyfile(source, target)
+            progress("patch", i, len(items))
     except Exception:
         for target, old in reversed(changed):
             target.unlink(missing_ok=True)
@@ -99,6 +151,13 @@ def install(stage, dest):
     core = stage / "core"
     changes = {p.relative_to(core): p for p in core.rglob("*") if p.is_file()}
     packages = groups["common"] + groups[mode]
+    if os.environ.get("NEXUS_UPDATE_PROGRESS"):
+        if not (dest / "nexus-installed.txt").is_file() or not (dest / "nexus.exe").is_file():
+            raise ValueError("No Nexus installation to update")
+        for rel, source in list(changes.items()):
+            current = dest / rel
+            if rel != Path("nexus.exe") and current.is_file() and current.stat().st_size == source.stat().st_size and digest(current) == digest(source):
+                del changes[rel]
     expected = {p for a in packages for p in a["files"]}
     # A CPU upgrade must not retain a stale CUDA backend in the worker directory.
     for a in groups["cuda"]:
@@ -108,6 +167,7 @@ def install(stage, dest):
                 changes[Path(rel)] = None
     for number, asset in enumerate(packages, 1):
         log(f"[{number}/{len(packages)}] " + asset["url"].split("/")[-1])
+        progress("verify", number - 1, len(packages))
         missing = {}
         for rel, (member, size, sha) in asset["files"].items():
             path = dest / rel
@@ -124,7 +184,10 @@ def install(stage, dest):
                 source.parent.mkdir(parents=True, exist_ok=True)
                 with z.open(member) as src, source.open("wb") as out:
                     shutil.copyfileobj(src, out)
+                if digest(source) != asset["files"][rel][2]:
+                    raise ValueError("Runtime file verification failed")
                 changes[Path(rel)] = source
+    progress("verify", len(packages), len(packages))
     log("Installing / Kuruluyor...")
     commit(dest, changes, stage / "backup")
     log("OK")

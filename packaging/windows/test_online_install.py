@@ -1,6 +1,7 @@
 """Offline regression tests for the Windows web installer."""
 import hashlib
 import io
+import os
 import json
 from pathlib import Path
 import tempfile
@@ -37,6 +38,35 @@ class WebSetupTests(unittest.TestCase):
         with self.assertRaises(FileNotFoundError):
             online_install.commit(self.dest, files, self.stage / "backup")
         self.assertEqual(self.app.read_bytes(), b"existing")
+
+    def test_silent_swap_and_progress(self):
+        status = self.stage / "progress"
+        with patch.dict(os.environ, NEXUS_UPDATE_PROGRESS=str(status)):
+            files = {Path("nexus.exe"): self.stage / "core/nexus.exe"}
+            online_install.commit(self.dest, files, self.stage / "backup")
+        self.assertEqual(self.app.read_bytes(), b"new")
+        self.assertEqual((self.dest / ".nexus-previous.exe").read_bytes(), b"existing")
+        self.assertEqual(status.read_text(), "patch 100")
+
+    def test_failed_swap_rolls_back_and_preserves_user_data(self):
+        marker = self.dest / "nexus-installed.txt"
+        marker.write_text("old")
+        user = self.dest / "settings.json"
+        user.write_text("keep")
+        files = {Path("nexus.exe"): self.stage / "core/nexus.exe",
+                 Path("nexus-installed.txt"): self.stage / "core/nexus.exe"}
+        original = Path.rename
+        def fail_incoming(source, target):
+            if source.name == ".nexus-incoming.exe":
+                raise PermissionError("locked")
+            return original(source, target)
+        with patch.dict(os.environ, NEXUS_UPDATE_PROGRESS=str(self.stage / "status")), patch.object(Path, "rename", fail_incoming):
+            with self.assertRaises(PermissionError):
+                online_install.commit(self.dest, files, self.stage / "backup")
+        self.assertEqual(self.app.read_bytes(), b"existing")
+        self.assertEqual(marker.read_text(), "old")
+        self.assertEqual(user.read_text(), "keep")
+        self.assertFalse((self.dest / ".nexus-incoming.exe").exists())
 
     def test_device_selection_and_verified_reuse(self):
         for cuda in (False, True):

@@ -62,6 +62,15 @@ Section "Nexus • llama.cpp + OpenVINO" Core
   MessageBox MB_ICONSTOP "$(WrongDir)" /SD IDOK
   Abort
 ready:
+!ifdef WEB_SETUP
+  ${If} ${Silent}
+    ReadEnvStr $R2 "NEXUS_UPDATE_PROGRESS"
+    ${If} $R2 != ""
+      ; The running desktop is swapped last by online_install.py.
+      Goto install
+    ${EndIf}
+  ${EndIf}
+!endif
   IfFileExists "$INSTDIR\nexus.exe" 0 install
   System::Call 'kernel32::CreateFileW(w "$INSTDIR\nexus.exe", i 0x40000000, i 0, p 0, i 3, i 0, p 0) p.r0'
   ${If} $0 == -1

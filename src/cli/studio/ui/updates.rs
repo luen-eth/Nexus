@@ -4,6 +4,8 @@ use semver::Version;
 use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
+#[cfg(windows)]
+mod win_update;
 const REPO: &str = "https://github.com/luen-eth/Nexus/releases";
 const API: &str = "https://api.github.com/repos/luen-eth/Nexus/releases?per_page=100";
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
@@ -73,7 +75,7 @@ fn latest(releases: Vec<Release>, current: &Version) -> Result<Package> {
     })
 }
 
-fn fetch(url: &str, limit: u64, seconds: u64) -> Result<Vec<u8>> {
+fn fetch(url: &str, limit: u64, seconds: u64, mut report: impl FnMut(u64)) -> Result<Vec<u8>> {
     let client = reqwest::blocking::Client::builder()
         .user_agent(concat!("Nexus/", env!("CARGO_PKG_VERSION")))
         .https_only(true)
@@ -81,18 +83,22 @@ fn fetch(url: &str, limit: u64, seconds: u64) -> Result<Vec<u8>> {
         .timeout(Duration::from_secs(seconds))
         .build()?;
     let mut bytes = Vec::new();
-    client
-        .get(url)
-        .send()?
-        .error_for_status()?
-        .take(limit + 1)
-        .read_to_end(&mut bytes)?;
+    let mut response = client.get(url).send()?.error_for_status()?.take(limit + 1);
+    let mut buf = [0u8; 65536];
+    loop {
+        let n = response.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        bytes.extend_from_slice(&buf[..n]);
+        report(bytes.len() as u64);
+    }
     ensure!(bytes.len() as u64 <= limit, "Response too large.");
     Ok(bytes)
 }
 fn check() -> Result<Package> {
     latest(
-        serde_json::from_slice(&fetch(API, 8 * 1024 * 1024, 25)?)?,
+        serde_json::from_slice(&fetch(API, 8 * 1024 * 1024, 25, |_| {})?)?,
         &Version::parse(CURRENT)?,
     )
 }
@@ -103,13 +109,14 @@ struct Installer {
     path: PathBuf,
     digest: String,
 }
-fn download(pkg: &Package, dir: &Path) -> Result<Installer> {
+fn download(pkg: &Package, dir: &Path, report: impl FnMut(u64)) -> Result<Installer> {
     let name = filename(&pkg.version);
     ensure!(pkg.size <= MAX, "Installer too large.");
     let bytes = fetch(
         &format!("{REPO}/download/v{}/{name}", pkg.version),
         pkg.size,
         300,
+        report,
     )?;
     ensure!(
         bytes.len() as u64 == pkg.size && hash(&bytes) == pkg.digest,
@@ -150,13 +157,16 @@ fn download(pkg: &Package, dir: &Path) -> Result<Installer> {
     })
 }
 impl Installer {
-    fn launch(&self) -> Result<()> {
+    fn verify(&self) -> Result<()> {
         ensure!(
             hash(&fs::read(&self.path)?) == self.digest,
             "Installer changed. Download again."
         );
-        #[cfg(windows)]
-        std::process::Command::new(&self.path).spawn()?;
+        Ok(())
+    }
+    #[cfg(target_os = "macos")]
+    fn launch(&self) -> Result<()> {
+        self.verify()?;
         #[cfg(target_os = "macos")]
         std::process::Command::new("open").arg(&self.path).spawn()?;
         Ok(())
@@ -171,13 +181,21 @@ struct Settings {
 }
 enum Done {
     Checked(Package),
+    #[cfg(target_os = "macos")]
     Downloaded(Installer),
+    #[cfg(windows)]
+    Restart,
 }
 pub(super) struct Updates {
     dir: PathBuf,
     settings: Settings,
     worker: Option<mpsc::Receiver<Result<Done>>>,
+    #[cfg(target_os = "macos")]
     ready: Option<Installer>,
+    #[cfg(windows)]
+    progress: Option<win_update::Progress>,
+    #[cfg(windows)]
+    restarting: bool,
     error: String,
     retry: Option<Instant>,
 }
@@ -192,7 +210,12 @@ impl Updates {
             dir,
             settings,
             worker: None,
+            #[cfg(target_os = "macos")]
             ready: None,
+            #[cfg(windows)]
+            progress: None,
+            #[cfg(windows)]
+            restarting: false,
             error: String::new(),
             retry: None,
         }
@@ -236,6 +259,7 @@ impl Updates {
             self.worker = None;
             match result {
                 Ok(Done::Checked(pkg)) => {
+                    #[cfg(target_os = "macos")]
                     if self.settings.latest.as_ref().map(|p| &p.digest) != Some(&pkg.digest) {
                         self.ready = None;
                     }
@@ -244,8 +268,15 @@ impl Updates {
                     self.retry = None;
                     self.save();
                 }
+                #[cfg(windows)]
+                Ok(Done::Restart) => self.restarting = true,
+                #[cfg(target_os = "macos")]
                 Ok(Done::Downloaded(installer)) => self.ready = Some(installer),
                 Err(e) => {
+                    #[cfg(windows)]
+                    {
+                        self.progress = None;
+                    }
                     self.error = format!("{e:#}");
                     self.retry = Some(Instant::now());
                 }
@@ -259,10 +290,16 @@ impl Updates {
             && self
                 .retry
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(3600))
-            && self.ready.is_none()
+            && self.idle()
         {
             self.start(|| check().map(Done::Checked));
         }
+    }
+    fn idle(&self) -> bool {
+        #[cfg(windows)]
+        return self.progress.is_none();
+        #[cfg(target_os = "macos")]
+        return self.ready.is_none();
     }
     pub fn show(&mut self, ui: &mut Ui, blocked: bool) {
         let busy = self.worker.is_some();
@@ -283,6 +320,9 @@ impl Updates {
                 let pkg = self.settings.latest.as_ref().unwrap().clone();
                 title(ui, &format!("Update available  ·  v{}", pkg.version));
                 ui.hyperlink_to("Release notes", format!("{REPO}/tag/v{}", pkg.version));
+                #[cfg(windows)]
+                self.update_button(ui, &pkg, busy, blocked);
+                #[cfg(target_os = "macos")]
                 if let Some(installer) = &self.ready {
                     label(
                         ui,
@@ -318,7 +358,7 @@ impl Updates {
                     .inner
                 {
                     let dir = self.dir.clone();
-                    self.start(move || download(&pkg, &dir).map(Done::Downloaded));
+                    self.start(move || download(&pkg, &dir, |_| {}).map(Done::Downloaded));
                 }
             } else if let Some(pkg) = &self.settings.latest {
                 if pkg.version == Version::parse(CURRENT).unwrap() {
@@ -370,7 +410,7 @@ impl Updates {
             {
                 self.save();
             }
-            label(ui,"Check GitHub once a day while Nexus is running. Downloads and installation always require your approval.");
+            label(ui,"Check GitHub once a day while Nexus is running. Updates start only when you choose to install them.");
             ui.add_space(8.);
             ui.hyperlink_to("View all releases on GitHub", REPO);
         });
@@ -441,9 +481,9 @@ mod tests {
     fn live_release() {
         let dir = tempfile::tempdir().unwrap();
         let pkg = check().unwrap();
-        let installer = download(&pkg, dir.path()).unwrap();
+        let installer = download(&pkg, dir.path(), |_| {}).unwrap();
         assert!(installer.path.is_file());
         fs::write(&installer.path, b"changed").unwrap();
-        assert!(installer.launch().is_err());
+        assert!(installer.verify().is_err());
     }
 }

@@ -2499,6 +2499,10 @@ impl App {
 impl eframe::App for App {
     fn update(&mut self, ctx: &eg::Context, _: &mut eframe::Frame) {
         self.updates.tick();
+        #[cfg(windows)]
+        if self.updates.progress_page(ctx) {
+            return;
+        }
         ctx.request_repaint_after(Duration::from_millis(if self.busy { 40 } else { 500 }));
         while let Ok(event) = self.rx.try_recv() {
             match event {
@@ -2873,6 +2877,8 @@ impl eframe::App for App {
                         6 => self.updates.show(
                             ui,
                             self.busy
+                                || !self.conversation.input.trim().is_empty()
+                                || self.conversation.attachment.is_some()
                                 || self.audio.running
                                 || self.images.running()
                                 || self.chat_transition

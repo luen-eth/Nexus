@@ -138,11 +138,19 @@ pub(super) fn profile(
     ui.horizontal(|ui| {
         ui.set_height(50.);
         ui.spacing_mut().item_spacing.x = 12.;
+        let row = ui.available_rect_before_wrap();
         brand::show_sized(ui, &spec.path, &spec.id, 40.);
         // Keep the capability columns independent of device badge and action widths.
         let gap = ui.spacing().item_spacing.x;
-        let w = (ui.available_width() - 206. - 19. - 21. - 3. * gap).max(60.);
-        ui.allocate_ui_with_layout(eg::vec2(w, 40.), Layout::top_down(Align::Min), |ui| {
+        let icons_left = (row.center().x - 26.).min(row.right() - 206. - 52. - gap);
+        let w = (icons_left - ui.next_widget_position().x - gap).max(60.);
+        let (text_rect, _) = ui.allocate_exact_size(eg::vec2(w, 40.), eg::Sense::hover());
+        {
+            let ui = &mut ui.new_child(
+                eg::UiBuilder::new()
+                    .max_rect(text_rect)
+                    .layout(Layout::top_down(Align::Min)),
+            );
             ui.spacing_mut().item_spacing.y = 2.;
             ui.add(eg::Label::new(Text::new(name).size(16.).strong()).truncate())
                 .on_hover_text(&spec.id);
@@ -155,7 +163,7 @@ pub(super) fn profile(
                 .truncate(),
             )
             .on_hover_text(detail);
-        });
+        }
         if capabilities::thinking(spec) {
             capabilities::brain(ui);
         } else {
@@ -372,6 +380,9 @@ mod tests {
         let out = eg::Context::default().run(Default::default(), |ctx| {
             eg::CentralPanel::default().show(ctx, |ui| {
                 profile(ui, &spec, false, false, true);
+                let mut long = spec.clone();
+                long.id = "Long model ".repeat(10);
+                profile(ui, &long, false, true, true);
                 let mut plain = spec.clone();
                 plain.id = "Second model".into();
                 plain.path = dir.path().join("plain");
@@ -388,6 +399,16 @@ mod tests {
                 .unwrap()
         };
         assert_eq!(x("First"), x("Second"));
+        let eyes: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|s| match &s.shape {
+                eg::Shape::Circle(c) if (c.radius - 2.65).abs() < 0.01 => Some(c.center.x),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(eyes.len(), 2);
+        assert_eq!(eyes[0], eyes[1]);
     }
     #[test]
     fn layout_fits_both_themes() {

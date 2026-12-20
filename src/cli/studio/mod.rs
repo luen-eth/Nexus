@@ -94,7 +94,32 @@ pub fn matches() -> bool {
         _ => false,
     }
 }
+#[cfg(windows)]
+fn finish_restart() {
+    use windows_sys::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    if let Ok(value) = std::env::var("NEXUS_RESTART_PARENT") {
+        if let Ok(pid) = value.parse::<u32>() {
+            unsafe {
+                let parent = OpenProcess(PROCESS_SYNCHRONIZE, 0, pid);
+                if !parent.is_null() {
+                    WaitForSingleObject(parent, 15000);
+                    windows_sys::Win32::Foundation::CloseHandle(parent);
+                }
+            }
+        }
+    }
+    if let Ok(exe) = std::env::current_exe() {
+        let previous = exe.with_file_name(".nexus-previous.exe");
+        if exe.with_file_name("nexus-installed.txt").is_file() && previous.is_file() {
+            let _ = fs::remove_file(previous);
+        }
+    }
+}
 pub async fn start() -> Result<()> {
+    #[cfg(windows)]
+    finish_restart();
     let opts = Options::parse();
     let home = runtime::app_home()?;
     let rt = Runtime::new(runtime::python(&home)?);
