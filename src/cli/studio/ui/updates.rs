@@ -5,6 +5,8 @@ use sha2::{Digest, Sha256};
 use std::io::{Read, Write};
 
 #[cfg(windows)]
+mod npu_driver;
+#[cfg(windows)]
 mod win_update;
 const REPO: &str = "https://github.com/luen-eth/Nexus/releases";
 const API: &str = "https://api.github.com/repos/luen-eth/Nexus/releases?per_page=100";
@@ -176,6 +178,9 @@ impl Installer {
 #[derive(Default, Serialize, Deserialize)]
 struct Settings {
     auto: bool,
+    #[cfg(windows)]
+    #[serde(default)]
+    skip_startup_driver_check: bool,
     last: Option<i64>,
     latest: Option<Package>,
 }
@@ -196,6 +201,8 @@ pub(super) struct Updates {
     progress: Option<win_update::Progress>,
     #[cfg(windows)]
     restarting: bool,
+    #[cfg(windows)]
+    drivers: npu_driver::Drivers,
     error: String,
     retry: Option<Instant>,
 }
@@ -216,9 +223,22 @@ impl Updates {
             progress: None,
             #[cfg(windows)]
             restarting: false,
+            #[cfg(windows)]
+            drivers: Default::default(),
             error: String::new(),
             retry: None,
         }
+    }
+    #[cfg(windows)]
+    pub fn with_driver_check(mut self) -> Self {
+        if !self.settings.skip_startup_driver_check {
+            self.drivers.startup();
+        }
+        self
+    }
+    #[cfg(windows)]
+    pub fn driver_notice(&mut self, ctx: &eg::Context, viewing_updates: bool) -> bool {
+        self.drivers.notice(ctx, viewing_updates)
     }
     fn save(&mut self) {
         let result = (|| -> Result<()> {
@@ -249,7 +269,21 @@ impl Updates {
             let _ = tx.send(job());
         });
     }
+    pub fn badge(&self) -> bool {
+        #[cfg(windows)]
+        if self.drivers.available() {
+            return true;
+        }
+        self.available()
+    }
+    fn check_all(&mut self) {
+        #[cfg(windows)]
+        self.drivers.start(true);
+        self.start(|| check().map(Done::Checked));
+    }
     pub fn tick(&mut self) {
+        #[cfg(windows)]
+        self.drivers.tick();
         if let Some(rx) = &self.worker {
             let result = match rx.try_recv() {
                 Ok(r) => r,
@@ -292,7 +326,7 @@ impl Updates {
                 .is_none_or(|t| t.elapsed() >= Duration::from_secs(3600))
             && self.idle()
         {
-            self.start(|| check().map(Done::Checked));
+            self.check_all();
         }
     }
     fn idle(&self) -> bool {
@@ -381,7 +415,7 @@ impl Updates {
                     ui.spinner();
                     label(ui, "Contacting GitHub…");
                 } else if primary(ui, "Check for updates") {
-                    self.start(|| check().map(Done::Checked));
+                    self.check_all();
                 }
                 label(
                     ui,
@@ -401,6 +435,8 @@ impl Updates {
                 ui.colored_label(ui.visuals().error_fg_color, &self.error);
             }
         });
+        #[cfg(windows)]
+        self.drivers.show(ui);
         panel(ui, |ui| {
             title(ui, "Update preferences");
             ui.add_space(6.);
@@ -410,6 +446,17 @@ impl Updates {
             {
                 self.save();
             }
+            #[cfg(windows)]
+            label(ui,"Check GitHub and Windows Update daily while Nexus is running. Windows manages driver installation.");
+            #[cfg(windows)]
+            {
+                let mut startup = !self.settings.skip_startup_driver_check;
+                if ui.checkbox(&mut startup, "Check Windows Update for NPU drivers at startup").changed() {
+                    self.settings.skip_startup_driver_check = !startup;
+                    self.save();
+                }
+            }
+            #[cfg(target_os="macos")]
             label(ui,"Check GitHub once a day while Nexus is running. Updates start only when you choose to install them.");
             ui.add_space(8.);
             ui.hyperlink_to("View all releases on GitHub", REPO);

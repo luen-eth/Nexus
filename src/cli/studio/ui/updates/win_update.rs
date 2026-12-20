@@ -1,12 +1,14 @@
 use super::*;
+mod progress_view;
+use progress_view::Phase;
 use std::os::windows::process::CommandExt;
 use std::process::Command;
 
 #[derive(Clone, Default)]
-pub(super) struct Progress(Arc<Mutex<(&'static str, u8)>>);
+pub(super) struct Progress(Arc<Mutex<Phase>>);
 impl Progress {
-    fn set(&self, phase: &'static str, percent: u8) {
-        *self.0.lock().unwrap() = (phase, percent.min(100));
+    fn set(&self, phase: Phase) {
+        *self.0.lock().unwrap() = phase;
     }
     fn read_status(&self, file: &Path) {
         let Ok(line) = fs::read_to_string(file) else {
@@ -18,13 +20,13 @@ impl Progress {
         let Ok(percent) = value.parse::<u8>() else {
             return;
         };
-        let name = match stage {
-            "component" => "Downloading runtime components",
-            "verify" => "Checking installed components",
-            "patch" => "Patching Nexus",
+        let pct = percent.min(100);
+        self.set(match stage {
+            "component" => Phase::Component(pct),
+            "verify" => Phase::Verify(pct),
+            "patch" => Phase::Install(pct),
             _ => return,
-        };
-        self.set(name, percent);
+        });
     }
 }
 
@@ -36,7 +38,7 @@ fn apply(installer: &Installer, dest: &Path, version: &Version, progress: &Progr
     );
     let folder = tempfile::tempdir()?;
     let status = folder.path().join("progress");
-    progress.set("Preparing update", 0);
+    progress.set(Phase::Prepare);
     let mut command = Command::new(&installer.path);
     command
         .arg("/S")
@@ -62,7 +64,7 @@ fn apply(installer: &Installer, dest: &Path, version: &Version, progress: &Progr
             && dest.join("nexus.exe").is_file(),
         "Installed version could not be verified."
     );
-    progress.set("Patching Nexus", 100);
+    progress.set(Phase::Install(100));
     Ok(())
 }
 
@@ -83,13 +85,14 @@ fn run(pkg: Package, progress: Progress) -> Result<Done> {
         "Release changed. Check for updates again."
     );
     let temp = tempfile::tempdir()?;
-    progress.set("Downloading update", 0);
+    progress.set(Phase::Download(0, fresh.size));
     let installer = download(&fresh, temp.path(), |n| {
-        progress.set("Downloading update", (n * 100 / fresh.size) as u8)
+        progress.set(Phase::Download(n, fresh.size))
     })?;
-    progress.set("Download verified", 100);
+    progress.set(Phase::Verified);
     std::thread::sleep(Duration::from_millis(300));
     apply(&installer, dest, &fresh.version, &progress)?;
+    progress.set(Phase::Restart);
     std::thread::sleep(Duration::from_millis(450));
     Command::new(&exe)
         .current_dir(dest)
@@ -117,7 +120,7 @@ impl Updates {
             .inner
         {
             let progress = Progress::default();
-            progress.set("Checking release", 0);
+            progress.set(Phase::Check);
             self.progress = Some(progress.clone());
             let pkg = pkg.clone();
             self.start(move || run(pkg, progress));
@@ -128,7 +131,11 @@ impl Updates {
         );
     }
 
-    pub(in crate::studio::ui) fn progress_page(&self, ctx: &eg::Context) -> bool {
+    pub(in crate::studio::ui) fn progress_page(
+        &self,
+        ctx: &eg::Context,
+        logo: eg::TextureId,
+    ) -> bool {
         let Some(progress) = &self.progress else {
             return false;
         };
@@ -138,29 +145,9 @@ impl Updates {
             ctx.send_viewport_cmd(eg::ViewportCommand::CancelClose);
         }
         ctx.request_repaint_after(Duration::from_millis(50));
-        let (phase, pct) = *progress.0.lock().unwrap();
-        eg::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space((ui.available_height() * 0.5 - 100.).max(12.));
-            ui.vertical_centered(|ui| {
-                ui.set_max_width(460.);
-                ui.label(Text::new("Updating Nexus").size(25.).strong());
-                ui.add_space(15.);
-                ui.label(Text::new(format!("{phase}  ·  {pct}%")).size(16.));
-                ui.add_space(6.);
-                ui.add(
-                    eg::ProgressBar::new(pct as f32 / 100.)
-                        .desired_width(440.)
-                        .desired_height(10.)
-                        .fill(ACC)
-                        .animate(pct < 100),
-                );
-                ui.add_space(10.);
-                label(
-                    ui,
-                    "Keep Nexus open. It will restart when the update is complete.",
-                );
-            });
-        });
+        let phase = *progress.0.lock().unwrap();
+        let target = self.settings.latest.as_ref().map(|p| p.version.to_string());
+        progress_view::draw(ctx, logo, CURRENT, target.as_deref(), phase);
         true
     }
 }
@@ -187,7 +174,7 @@ mod tests {
         let before = hash(&fs::read(&exe)?);
         let progress = Progress::default();
         apply(&installer, dest, &CURRENT.parse()?, &progress)?;
-        assert_eq!(*progress.0.lock().unwrap(), ("Patching Nexus", 100));
+        assert_eq!(*progress.0.lock().unwrap(), Phase::Install(100));
         assert_eq!(hash(&fs::read(dest.join(".nexus-previous.exe"))?), before);
         assert_ne!(hash(&fs::read(&exe)?), before);
         let probe = Command::new(&exe)

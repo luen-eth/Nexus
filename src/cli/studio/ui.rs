@@ -733,10 +733,13 @@ impl App {
             m.probe();
         });
         let (history, selection, conversation) = History::resume(&db.home);
+        let updates = updates::Updates::open(&db.home);
+        #[cfg(windows)]
+        let updates = updates.with_driver_check();
         Self {
             logo,
             history,
-            updates: updates::Updates::open(&db.home),
+            updates,
             db,
             picking_chat: false,
             chat_transition: false,
@@ -2492,7 +2495,7 @@ impl eframe::App for App {
     fn update(&mut self, ctx: &eg::Context, _: &mut eframe::Frame) {
         self.updates.tick();
         #[cfg(windows)]
-        if self.updates.progress_page(ctx) {
+        if self.updates.progress_page(ctx, self.logo.id()) {
             return;
         }
         ctx.request_repaint_after(Duration::from_millis(if self.busy { 40 } else { 500 }));
@@ -2688,7 +2691,7 @@ impl eframe::App for App {
                                 stroke,
                             ));
                             pen.line_segment([at(-7., 7.), at(7., 7.)], stroke);
-                            if self.updates.available() {
+                            if self.updates.badge() {
                                 pen.circle_filled(
                                     rect.right_center() - eg::vec2(12., 0.),
                                     4.,
@@ -2869,6 +2872,10 @@ impl eframe::App for App {
             {
                 self.error_popup = format!("Could not remember the selected conversation · {e}");
             }
+        }
+        #[cfg(windows)]
+        if self.error_popup.is_empty() && self.updates.driver_notice(ctx, self.tab == 6) {
+            self.tab = 6;
         }
         if self.busy && ctx.input(|input| input.viewport().close_requested()) {
             self.save_chat();

@@ -110,6 +110,9 @@ pub(super) struct Thumbnail {
 }
 impl Thumbnail {
     pub fn show(&self, ui: &mut Ui, bounds: Vec2) {
+        self.draw(ui, bounds);
+    }
+    fn draw(&self, ui: &mut Ui, bounds: Vec2) -> Option<eg::Rect> {
         let texture = self.texture.get_or_init(|| {
             if self.png.len() > 256 * 1024 {
                 return None;
@@ -133,11 +136,48 @@ impl Thumbnail {
                 eg::TextureOptions::LINEAR,
             ))
         });
-        if let Some(tex) = texture {
-            let size = tex.size_vec2();
-            let scale = (bounds.x / size.x).min(bounds.y / size.y);
-            ui.add(eg::Image::new((tex.id(), size * scale)).corner_radius(7));
+        let tex = texture.as_ref()?;
+        let size = tex.size_vec2();
+        let scale = (bounds.x / size.x).min(bounds.y / size.y);
+        Some(
+            ui.add(eg::Image::new((tex.id(), size * scale)).corner_radius(7))
+                .rect,
+        )
+    }
+    fn removable(&self, ui: &mut Ui) -> bool {
+        let Some(rect) = self.draw(ui, eg::vec2(76., 54.)) else {
+            return false;
+        };
+        let center = rect.right_top() + eg::vec2(-11., 11.);
+        let hit = eg::Rect::from_center_size(center, Vec2::splat(22.));
+        let response = ui.interact(hit, ui.id().with("remove-attachment"), eg::Sense::click());
+        response.widget_info(|| {
+            eg::WidgetInfo::labeled(eg::WidgetType::Button, ui.is_enabled(), "Remove image")
+        });
+        if ui.rect_contains_pointer(rect)
+            || response.hovered()
+            || response.has_focus()
+            || response.is_pointer_button_down_on()
+        {
+            let p = ui.painter();
+            let active = response.hovered() || response.has_focus();
+            p.circle_filled(
+                center,
+                8.,
+                C::from_black_alpha(if active { 222 } else { 170 }),
+            );
+            if response.has_focus() {
+                p.circle_stroke(center, 8.5, Stroke::new(1_f32, C::WHITE));
+            }
+            for dy in [-3., 3.] {
+                let d = eg::vec2(3., dy);
+                p.line_segment([center - d, center + d], Stroke::new(1.5_f32, C::WHITE));
+            }
         }
+        response
+            .on_hover_cursor(eg::CursorIcon::PointingHand)
+            .on_hover_text("Remove image")
+            .clicked()
     }
 }
 pub(super) fn read_image(path: &Path) -> Result<Attachment> {
@@ -237,12 +277,7 @@ pub(super) fn toolbar(
 ) -> bool {
     if vision {
         if let Some(image) = &chat.attachment {
-            let remove = ui
-                .horizontal(|ui| {
-                    image.thumbnail.show(ui, eg::vec2(76., 54.));
-                    ui.small_button("×").on_hover_text("Remove image").clicked()
-                })
-                .inner;
+            let remove = ui.horizontal(|ui| image.thumbnail.removable(ui)).inner;
             if remove {
                 chat.attachment = None;
             }
@@ -447,6 +482,48 @@ mod tests {
                 },
             );
         }
+    }
+    #[test]
+    fn attachment_remove_is_hover_only_and_clickable() {
+        let ctx = eg::Context::default();
+        let dir = tempfile::tempdir().unwrap();
+        let file = dir.path().join("preview.png");
+        image::RgbaImage::new(54, 54).save(&file).unwrap();
+        let image = read_image(&file).unwrap();
+        let mut clicked = false;
+        let mut frame = |events| {
+            let out = ctx.run(
+                eg::RawInput {
+                    events,
+                    ..Default::default()
+                },
+                |ctx| {
+                    eg::CentralPanel::default().show(ctx, |ui| {
+                        clicked |= ui.horizontal(|ui| image.thumbnail.removable(ui)).inner;
+                    });
+                },
+            );
+            out.shapes.iter().find_map(|s| match &s.shape {
+                eg::Shape::Circle(c) if c.radius == 8. => Some(c.center),
+                _ => None,
+            })
+        };
+        assert!(frame(vec![]).is_none());
+        let center =
+            frame(vec![eg::Event::PointerMoved(eg::pos2(24., 35.))]).expect("hover reveals remove");
+        assert!(frame(vec![eg::Event::PointerMoved(eg::pos2(300., 300.))]).is_none());
+        for pressed in [true, false] {
+            frame(vec![
+                eg::Event::PointerMoved(center),
+                eg::Event::PointerButton {
+                    pos: center,
+                    button: eg::PointerButton::Primary,
+                    pressed,
+                    modifiers: Default::default(),
+                },
+            ]);
+        }
+        assert!(clicked);
     }
     #[test]
     fn settings_are_local_to_the_conversation() {
