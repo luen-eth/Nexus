@@ -88,7 +88,10 @@ fn resolve(path: &Path, id: &str) -> Option<&'static Brand> {
 }
 
 pub fn show(ui: &mut eg::Ui, path: &Path, id: &str) {
-    let (rect, response) = ui.allocate_exact_size(Vec2::splat(30.), eg::Sense::hover());
+    show_sized(ui, path, id, 30.);
+}
+pub fn show_sized(ui: &mut eg::Ui, path: &Path, id: &str, size: f32) {
+    let (rect, response) = ui.allocate_exact_size(Vec2::splat(size), eg::Sense::hover());
     if !ui.is_rect_visible(rect) {
         return;
     }
@@ -131,7 +134,7 @@ pub fn show(ui: &mut eg::Ui, path: &Path, id: &str) {
         rect.center(),
         eg::Align2::CENTER_CENTER,
         if initials.is_empty() { "?" } else { &initials },
-        eg::FontId::proportional(13.),
+        eg::FontId::proportional(size * 13. / 30.),
         Color32::WHITE,
     );
     response.on_hover_text(id);

@@ -11,6 +11,7 @@ const MINT: C = C::from_rgb(62, 206, 171);
 const NAV: C = C::from_rgb(19, 23, 43);
 const SOFT: C = C::from_rgb(172, 181, 210);
 mod audio;
+mod chat_header;
 mod download;
 mod images;
 mod keys;
@@ -1548,58 +1549,49 @@ impl App {
         });
     }
     fn chat(&mut self, ui: &mut Ui) {
-        let options: Vec<String> = self
+        let options: Vec<_> = self
             .db
             .list()
-            .iter()
-            .filter_map(|s| {
-                let spec = s.spec.lock().unwrap();
-                if s.ready() && spec.task == Task::Chat {
-                    Some(spec.id.clone())
-                } else {
-                    None
+            .into_iter()
+            .filter_map(|slot| {
+                if !slot.ready() {
+                    return None;
                 }
+                let spec = slot.spec.lock().unwrap().clone();
+                if spec.task != Task::Chat {
+                    return None;
+                }
+                let state = slot.status.lock().unwrap();
+                Some(chat_header::Model {
+                    spec,
+                    phase: state.phase,
+                    device: state.actual.clone(),
+                })
             })
             .collect();
-        {
-            if options.is_empty() {
-                panel(ui, |u| {
-                    title(u, "Choose a chat model");
-                    label(u, "Load a chat model from your library first.");
-                    if primary(u, "Open models") {
-                        self.tab = 2
-                    }
-                });
-                return;
-            }
-            let old = self.selection.clone();
-            if !options.contains(&old) && !self.busy {
-                self.selection = options[0].clone();
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.add_enabled_ui(!self.busy, |ui| {
-                    if let Ok(slot) = self.db.get(&self.selection) {
-                        let spec = slot.spec.lock().unwrap();
-                        brand::show(ui, &spec.path, &spec.id);
-                    }
-                    eg::ComboBox::from_id_salt("conversation")
-                        .selected_text(&self.selection)
-                        .show_ui(ui, |ui| {
-                            for name in options {
-                                ui.selectable_value(&mut self.selection, name.clone(), name);
-                            }
-                        });
-                    if ui.button("New chat").clicked() {
-                        self.messages.clear();
-                    }
-                });
+        let Some(first) = options.first() else {
+            panel(ui, |u| {
+                title(u, "Choose a chat model");
+                label(u, "Load a chat model from your library first.");
+                if primary(u, "Open models") {
+                    self.tab = 2
+                }
             });
-            if self.selection != old {
-                self.messages.clear();
-            }
+            return;
+        };
+        let old = self.selection.clone();
+        if !options.iter().any(|m| m.spec.id == old) && !self.busy {
+            self.selection = first.spec.id.clone();
+        }
+        let reset = chat_header::show(ui, &options, &mut self.selection, self.busy);
+        if reset || self.selection != old {
+            self.messages.clear();
+        }
+        if reset {
+            self.input.clear();
         }
         panel(ui, |ui| {
-            let height = (ui.ctx().screen_rect().height() - 340.).max(145.);
+            let height = (ui.ctx().screen_rect().height() - 376.).max(145.);
             eg::ScrollArea::vertical()
                 .id_salt("chat history")
                 .stick_to_bottom(true)
@@ -2101,7 +2093,7 @@ impl eframe::App for App {
                             }
                         });
                 }
-                if !self.notice.is_empty() {
+                if !self.notice.is_empty() && !(self.tab == 1 && self.notice == "Model ready") {
                     ui.horizontal_wrapped(|ui| {
                         if ui.small_button("Dismiss").clicked() {
                             self.notice.clear()
