@@ -81,6 +81,7 @@ enum Event {
     Stopped(String),
 }
 struct App {
+    logo: eg::TextureHandle,
     db: Arc<Manager>,
     tab: usize,
     chip: usize,
@@ -108,13 +109,14 @@ struct App {
     online: bool,
 }
 impl App {
-    fn new(db: Arc<Manager>, config: api::Server) -> Self {
+    fn new(db: Arc<Manager>, config: api::Server, logo: eg::TextureHandle) -> Self {
         let (tx, rx) = mpsc::channel();
         let m = db.clone();
         std::thread::spawn(move || {
             m.probe();
         });
         Self {
+            logo,
             db,
             tab: 0,
             chip: if cfg!(target_os = "macos") { 0 } else { 2 },
@@ -1123,15 +1125,7 @@ impl eframe::App for App {
             .show(ctx, |ui| {
                 ui.add_space(9.);
                 ui.horizontal(|ui| {
-                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.), eg::Sense::hover());
-                    ui.painter().rect_filled(rect, 10, ACC);
-                    let p = |x: f32, y: f32| rect.left_top() + Vec2::new(x, y);
-                    ui.painter().add(eg::Shape::line(
-                        vec![p(10., 27.), p(10., 9.), p(26., 27.), p(26., 9.)],
-                        Stroke::new(4.0_f32, C::WHITE),
-                    ));
-                    ui.painter()
-                        .line_segment([p(10., 27.), p(10., 16.)], Stroke::new(4.0_f32, MINT));
+                    ui.image((self.logo.id(), Vec2::splat(40.)));
                     ui.label(Text::new("Nexus").size(23.).strong().color(C::WHITE));
                 });
                 ui.add_space(29.);
@@ -1305,8 +1299,15 @@ impl eframe::App for App {
     }
 }
 pub fn open(db: Arc<Manager>, cfg: api::Server) -> Result<()> {
+    let icon = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/window.png"))?;
+    let mark = eframe::icon_data::from_png_bytes(include_bytes!("../../../assets/sidebar.png"))?;
+    let image = eg::ColorImage::from_rgba_unmultiplied(
+        [mark.width as usize, mark.height as usize],
+        &mark.rgba,
+    );
     let options = eframe::NativeOptions {
         viewport: eg::ViewportBuilder::default()
+            .with_icon(icon)
             .with_inner_size([1110., 780.])
             .with_min_inner_size([865., 600.]),
         ..Default::default()
@@ -1323,7 +1324,10 @@ pub fn open(db: Arc<Manager>, cfg: api::Server) -> Result<()> {
                 s.text_styles
                     .insert(eg::TextStyle::Body, eg::FontId::proportional(14.));
             });
-            Ok(Box::new(App::new(db, cfg)))
+            let logo = cc
+                .egui_ctx
+                .load_texture("Nexus mark", image, eg::TextureOptions::LINEAR);
+            Ok(Box::new(App::new(db, cfg, logo)))
         }),
     )
     .map_err(|e| anyhow::anyhow!(e.to_string()))
