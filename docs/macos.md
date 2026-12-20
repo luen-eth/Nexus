@@ -64,3 +64,7 @@ The smoke test creates a temporary library, starts the packaged server with sepa
 ## Voice chat
 
 Voice chat needs a configured OpenVINO runtime for Whisper, a local chat model and a system voice for the selected language. On Apple Silicon, select a Metal-compatible GGUF chat model. Choose Audio, Voice chat and Start microphone. Allow microphone access when macOS prompts you. Choose Stop and send to submit the recording locally. After 60 seconds it submits automatically. Cancel or leave Audio to discard a recording.
+
+## Local server keys
+
+A fresh profile with no configured API key accepts local requests for enabled models. Choose **Server → API keys**, enter a name and lifetime and select **Generate key**. Copy it before leaving the page. Keys can be revoked individually. Expired keys stop working even if no other keys remain. LAN and administrative requests always require authentication. The [key management instructions](windows.md) apply to both desktop platforms.

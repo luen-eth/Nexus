@@ -28,11 +28,36 @@ impl Keys {
                 .unwrap_or_else(|| uuid::Uuid::new_v4().simple().to_string())
         };
         Self {
-            user: key("NEXUS_API_KEY"),
+            user: std::env::var("NEXUS_API_KEY")
+                .unwrap_or_default()
+                .trim()
+                .to_string(),
             admin: key("NEXUS_ADMIN_KEY"),
         }
     }
-    fn role(&self, h: &HeaderMap) -> Option<bool> {
+    fn role(&self, h: &HeaderMap, home: &Path, local: bool) -> Option<bool> {
+        if !h.contains_key("authorization") && !h.contains_key("x-api-key") {
+            if !local
+                || !self.user.is_empty()
+                || h.contains_key("origin")
+                || h.contains_key("sec-fetch-site")
+            {
+                return None;
+            }
+            let host = h
+                .get("host")?
+                .to_str()
+                .ok()?
+                .parse::<axum::http::uri::Authority>()
+                .ok()?;
+            if !matches!(
+                host.host().to_ascii_lowercase().as_str(),
+                "localhost" | "127.0.0.1" | "host.docker.internal"
+            ) {
+                return None;
+            }
+            return (!access::List::read(home).ok()?.protected).then_some(false);
+        }
         let key = h
             .get("authorization")
             .and_then(|s| s.to_str().ok())
@@ -44,7 +69,11 @@ impl Keys {
             None
         } else if bool::from(key.as_bytes().ct_eq(self.admin.as_bytes())) {
             Some(true)
-        } else if bool::from(key.as_bytes().ct_eq(self.user.as_bytes())) {
+        } else if bool::from(key.as_bytes().ct_eq(self.user.as_bytes()))
+            || access::List::read(home)
+                .ok()?
+                .accepts(key, chrono::Utc::now().timestamp())
+        {
             Some(false)
         } else {
             None
@@ -72,6 +101,7 @@ impl Default for Server {
 }
 #[derive(Clone)]
 struct Shared {
+    local: bool,
     db: Arc<Manager>,
     keys: Keys,
 }
@@ -82,28 +112,28 @@ pub async fn serve(
     started: impl FnOnce(),
 ) -> Result<()> {
     ensure!(
-        cfg.keys.admin != cfg.keys.user
-            && !cfg.keys.admin.trim().is_empty()
-            && !cfg.keys.user.trim().is_empty(),
-        "Choose distinct non-empty keys"
+        cfg.keys.admin != cfg.keys.user && !cfg.keys.admin.trim().is_empty(),
+        "Choose a distinct admin key"
     );
     let local = tokio::net::TcpListener::bind(("127.0.0.1", cfg.port)).await?;
-    let state = Shared {
-        db: db.clone(),
-        keys: cfg.keys.clone(),
+    let router = |local: bool| {
+        Router::new()
+            .fallback(dispatch)
+            .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
+            .with_state(Shared {
+                local,
+                db: db.clone(),
+                keys: cfg.keys.clone(),
+            })
     };
-    let router = Router::new()
-        .fallback(dispatch)
-        .layer(DefaultBodyLimit::max(32 * 1024 * 1024))
-        .with_state(state);
-    let local_serve = axum::serve(local, router.clone()).into_future();
+    let local_serve = axum::serve(local, router(true)).into_future();
     if let Some(addr) = cfg.lan {
         ensure!(
             matches!(addr.ip(),IpAddr::V4(ip) if ip.is_private()||ip.is_loopback()),
             "Choose a private IPv4 address"
         );
         ensure!(
-            cfg.keys.user.len() >= 16 && cfg.keys.admin.len() >= 16,
+            (cfg.keys.user.is_empty() || cfg.keys.user.len() >= 16) && cfg.keys.admin.len() >= 16,
             "Use at least 16 characters for each network key"
         );
         let _ = rustls::crypto::ring::default_provider().install_default();
@@ -143,7 +173,7 @@ pub async fn serve(
         socket.set_nonblocking(true)?;
         let lan = axum_server::from_tcp_rustls(socket, tls)
             .handle(handle.clone())
-            .serve(router.into_make_service());
+            .serve(router(false).into_make_service());
         started();
         tokio::select! {r=local_serve=>r?,r=lan=>r?,_=stop=>handle.shutdown()}
     } else {
@@ -196,7 +226,7 @@ async fn read_request(req: Request) -> Result<Value> {
     }
 }
 async fn dispatch(State(st): State<Shared>, req: Request) -> Response {
-    let Some(admin) = st.keys.role(req.headers()) else {
+    let Some(admin) = st.keys.role(req.headers(), &st.db.home, st.local) else {
         return error(Code::UNAUTHORIZED, "API key required");
     };
     let db = st.db;
@@ -505,17 +535,45 @@ mod tests {
     use super::*;
     #[test]
     fn roles() {
+        let dir = tempfile::tempdir().unwrap();
         let keys = Keys {
             user: "client".into(),
             admin: "operator".into(),
         };
         let mut h = HeaderMap::new();
-        assert_eq!(keys.role(&h), None);
+        assert_eq!(keys.role(&h, dir.path(), true), None);
         h.insert("x-api-key", "wrong".parse().unwrap());
-        assert_eq!(keys.role(&h), None);
+        assert_eq!(keys.role(&h, dir.path(), true), None);
         h.insert("x-api-key", "client".parse().unwrap());
-        assert_eq!(keys.role(&h), Some(false));
+        assert_eq!(keys.role(&h, dir.path(), true), Some(false));
         h.insert("authorization", "Bearer operator".parse().unwrap());
-        assert_eq!(keys.role(&h), Some(true));
+        assert_eq!(keys.role(&h, dir.path(), true), Some(true));
     }
+}
+
+#[test]
+fn local_anonymous_only_until_protected() -> Result<()> {
+    let dir = tempfile::tempdir()?;
+    let keys = Keys {
+        user: String::new(),
+        admin: "operator".into(),
+    };
+    let mut h = HeaderMap::new();
+    h.insert("host", "127.0.0.1:8080".parse()?);
+    let role = |h: &HeaderMap, local| keys.role(h, dir.path(), local);
+    assert_eq!(role(&h, true), Some(false));
+    assert_eq!(role(&h, false), None);
+    h.insert("origin", "https://example.org".parse()?);
+    assert_eq!(role(&h, true), None);
+    h.remove("origin");
+    let secret = access::List::generate(dir.path(), "Test", 24)?;
+    assert_eq!(role(&h, true), None);
+    h.insert("authorization", format!("Bearer {secret}").parse()?);
+    assert_eq!(role(&h, true), Some(false));
+    assert_eq!(role(&h, false), Some(false));
+    access::List::read(dir.path())?.entries[0].revoke(dir.path())?;
+    assert_eq!(role(&h, true), None);
+    h.remove("authorization");
+    assert_eq!(role(&h, true), None);
+    Ok(())
 }

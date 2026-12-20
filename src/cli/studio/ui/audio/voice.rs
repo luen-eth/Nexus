@@ -363,7 +363,7 @@ impl App {
                         .join("openvino_text_embeddings_per_layer_model.xml")
                         .is_file()
             }) {
-                label(ui,"Experimental NPU support • If replies are garbled, select the CPU version of Gemma or Qwen on NPU.");
+                label(ui,"Gemma 4 • NPU compatibility mode. The first reply may take longer while the model loads.");
             }
             v.draw(ui);
             let ready = !v.recognition.is_empty() && !v.chat.is_empty();

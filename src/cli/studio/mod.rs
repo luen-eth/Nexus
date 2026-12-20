@@ -12,6 +12,7 @@ use std::{
     sync::{atomic::AtomicBool, Arc, Mutex},
     time::{Duration, Instant},
 };
+mod access;
 mod api;
 mod brand;
 mod hub;
@@ -151,10 +152,6 @@ pub async fn start() -> Result<()> {
             Ok(())
         }
         "serve" => {
-            ensure!(
-                std::env::var("NEXUS_API_KEY").is_ok() && std::env::var("NEXUS_ADMIN_KEY").is_ok(),
-                "Set NEXUS_API_KEY and NEXUS_ADMIN_KEY before serving"
-            );
             let (tx, rx) = tokio::sync::oneshot::channel();
             tokio::spawn(async move {
                 let _ = tokio::signal::ctrl_c().await;

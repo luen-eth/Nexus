@@ -12,6 +12,7 @@ const NAV: C = C::from_rgb(19, 23, 43);
 const SOFT: C = C::from_rgb(172, 181, 210);
 mod audio;
 mod images;
+mod keys;
 const TABS: [&str; 6] = ["Dashboard", "Chat", "Models", "Server", "Audio", "Images"];
 fn label(ui: &mut Ui, value: impl Into<String>) {
     ui.label(
@@ -400,6 +401,7 @@ struct App {
     busy: bool,
     cancel: Arc<AtomicBool>,
     samples: Arc<Mutex<Vec<Sample>>>,
+    access: keys::KeyPanel,
     config: api::Server,
     lan: bool,
     addr: String,
@@ -448,6 +450,7 @@ impl App {
                 .map(|a| a.to_string())
                 .unwrap_or_else(|| "192.168.1.10:8443".into()),
             custom: config.cert.is_some(),
+            access: Default::default(),
             config,
             stop: None,
             thread: tokio::runtime::Handle::current(),
@@ -1528,21 +1531,7 @@ impl App {
             label(ui, "Tools   /   list_models   ·   chat   ·   embed   ·   transcribe   ·   speech   ·   detect   ·   generate_image   ·   visual_chat   ·   infer");
         });
         panel(ui, |ui| {
-            title(ui, "Access keys");
-            label(
-                ui,
-                "Session keys rotate on launch unless set via environment variables.",
-            );
-            ui.horizontal_wrapped(|ui| {
-                if ui.button("Copy user key").clicked() {
-                    ui.ctx().copy_text(self.config.keys.user.clone());
-                    self.notice = "User key copied".into();
-                }
-                if ui.button("Copy admin key").clicked() {
-                    ui.ctx().copy_text(self.config.keys.admin.clone());
-                    self.notice = "Admin key copied".into();
-                }
-            });
+            self.access.show(ui, &self.db.home, &self.config.keys);
         });
         panel(ui, |ui| {
             title(ui, "Network access");
@@ -1630,6 +1619,9 @@ impl eframe::App for App {
             }
         }
         self.leave_audio();
+        if self.tab != 3 {
+            self.access.fresh = None;
+        }
         let bg = if self.dark {
             C::from_rgb(17, 20, 29)
         } else {

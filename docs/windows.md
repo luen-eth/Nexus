@@ -32,7 +32,11 @@ Model rows show the selected backend, execution device or pipeline target, last 
 
 ## Server and CLI
 
-Use **Server** to start or stop the API and copy credentials. The desktop generates distinct session credentials unless you set `NEXUS_API_KEY` and `NEXUS_ADMIN_KEY`. The headless server requires both. All routes require `Authorization: Bearer <key>` or `X-Api-Key`. Give ordinary clients the user key. Keep the admin key private.
+A new desktop or headless profile accepts requests from local clients on the loopback listener without a user key. This mode only grants ordinary access to enabled models. Other processes on the computer can use them. Do not send a placeholder Authorization header. Browser-origin requests cannot use anonymous access.
+
+In **Server → API keys**, enter a unique name, choose a lifetime from one hour to one year and select **Generate key**. Copy the key before selecting **Done** or leaving Server. Nexus persists the name, expiry and a hash under the profile's `api-keys` directory. Use `Authorization: Bearer <key>` or `X-Api-Key`. Generating the first key immediately requires authentication. **Revoke** invalidates a key for subsequent requests. Expiration and revocation keep authentication enabled. To allow local access without a key again, remove all entries and select **Allow local access without a key**.
+
+An optional `NEXUS_API_KEY` remains active independently of named keys and disables anonymous access. Administrator operations always require the separate admin key. Copy it from Server or set `NEXUS_ADMIN_KEY` before launching Nexus. Otherwise it rotates on launch. LAN clients must authenticate, even when loopback access is anonymous.
 
 ```powershell
 .\nexus.exe probe | Out-String
@@ -58,7 +62,7 @@ Repeat `--load ID` to preload more models. `run --model PATH --task chat --backe
 
 - Local clients use `http://127.0.0.1:8080/v1` for OpenAI or `http://127.0.0.1:8080` for Ollama.
 - Docker Desktop clients on Windows can use `http://host.docker.internal:8080/v1`. For Open WebUI configure the OpenAI base URL and user key. The Windows process owns the NPU. No NPU device passthrough is needed for this setup.
-- LAN is off by default. Enable it in **Server** or add `--lan 192.168.1.10:8443` with the actual private adapter address. Both keys must have at least 16 characters. This adds an HTTPS listener and keeps plain HTTP on loopback. No firewall rules are changed.
+- LAN is off by default. Enable it in **Server** or add `--lan 192.168.1.10:8443` with the actual private adapter address. Any environment keys must have at least 16 characters for LAN access. This adds an HTTPS listener and keeps plain HTTP on loopback. No firewall rules are changed.
 - Automatic certificates live under `tls\<address>`. Share only `certificate.pem` with trusted clients and verify it before trusting it. For custom PEM material supply both `--cert chain.pem --key private.pem`. Protect the data directory and private keys. Stop the server before changing listeners.
 
 ### Supported API subset
@@ -101,7 +105,7 @@ Run `python packaging/windows/verify_mcp.py <exe> <fixtures>` with the extended 
 
 ## Image playground
 
-Choose **Images** or select **Try** on a supported image catalog entry. Load a local JPEG or PNG for YOLOv8n detection. Boxes show the predicted class and confidence. In **Text to image**, enter a prompt and generate a 512 × 512 PNG with Stable Diffusion. Select **Save PNG** to keep it. Each mode retains its own last preview.
+Choose **Images** or select **Try** on a supported image catalog entry. Load a local JPEG or PNG for YOLOv8n detection. Boxes show the predicted class and confidence. In **Text to image**, enter a prompt and generate a 512 × 512 PNG with Stable Diffusion. Select **Save PNG** to keep it. Each mode retains its own last preview. The progress bar counts scheduler evaluations, which can exceed the requested number of steps. Cancel takes effect at the next evaluation boundary. Model compilation, queueing and decoding can leave the NPU idle.
 
 ## Build the Windows setup wizard
 
@@ -142,4 +146,4 @@ Close Nexus and any Nexus MCP processes before upgrading. In Audio, choose Voice
 Allow desktop apps to use the microphone in Windows privacy settings. Select Start microphone, speak and choose Stop and send. Recording sends automatically after 60 seconds. Cancel or leave Audio to discard a recording. Select Text reply only to mute spoken replies.
 
 
-Gemma 4 E2B is under **Models → NPU → Chat**. Use the OpenVINO INT4 channel-wise export. Choose Chat when importing for text or voice replies. The NPU path is experimental and may produce incorrect text on some devices. To use the same weights on CPU, import the folder again with a different ID and choose CPU. Check the reply device after changing models.
+Gemma 4 E2B is under **Models → NPU → Chat**. Use the OpenVINO INT4 channel-wise export. Choose Chat when importing for text or voice replies. NPU compatibility mode uses a consistent graph configuration for prompt processing and decoding. Test with `python packaging/windows/verify_gemma.py <exe> <model-directory>` on an Intel NPU. To use the same weights on CPU, import the folder again with a different ID and choose CPU. Check the reply device after changing models.

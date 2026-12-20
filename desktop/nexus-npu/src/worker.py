@@ -76,9 +76,13 @@ def load(q):
             cls = gen.VLMPipeline if task == "vlm" or multimodal else gen.LLMPipeline
             opt = {"MAX_PROMPT_LEN": 512 if task == "chat" else 1024, "MIN_RESPONSE_LEN": 128} if device == "NPU" else {}
             if device == "NPU" and multimodal:
-                # Default FP8 optimizations can corrupt Gemma 4 decoding on Intel AI Boost.
+                # Keep Gemma 4 prefill and decode on the same NPU graph strategy.
+                # With the default partitioning, even the first token can be corrupt
+                # on Intel AI Boost. Keep the full sliding window and output slice.
                 opt.update(NPUW_LLM_GENERATE_HINT="BEST_PERF", NPUW_LLM_PREFILL_HINT="STATIC",
-                           NPUW_LLM_OPTIMIZE_FP8="NO")
+                           NPUW_LLM_OPTIMIZE_FP8="NO", NPUW_ONLINE_PIPELINE="NONE",
+                           NPUW_LLM_PROPAGATE_SLICE_UP="NO",
+                           NPUW_LLM_ENABLE_SWA_KV_CACHE_SHRINK="NO")
             pipe = cls(p, device, **opt)
         elif task == "embedding":
             pipe = gen.TextEmbeddingPipeline(p, device, normalize=True, max_length=128)
@@ -195,7 +199,12 @@ def infer(q):
     if task == "image":
         from PIL import Image
         buf = io.BytesIO()
-        output = pipe.generate(text,width=512,height=512,num_inference_steps=20,guidance_scale=7.5)
+        def progress(index, total, _latents):
+            # Scheduler evaluations can outnumber requested inference steps.
+            send(chunk=f"{index + 1}/{total}")
+            return not json.loads(sys.stdin.readline())["more"]
+        output = pipe.generate(text, width=512, height=512, num_inference_steps=20,
+                               guidance_scale=7.5, callback=progress)
         Image.fromarray(output.data[0]).save(buf,format="PNG")
         return {"image":base64.b64encode(buf.getvalue()).decode()}
     if task == "tensor":

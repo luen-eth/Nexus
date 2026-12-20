@@ -1,6 +1,7 @@
 use super::*;
 use image::ImageReader;
 use std::io::Cursor;
+type Progress = Mutex<(usize, usize)>;
 
 #[derive(Default)]
 pub(super) struct Images {
@@ -14,6 +15,9 @@ struct Workspace {
     preview: Option<Preview>,
     job: Option<mpsc::Receiver<Result<Output>>>,
     status: String,
+    started: Option<Instant>,
+    step: Arc<Progress>,
+    cancel: Arc<AtomicBool>,
 }
 struct Preview {
     bytes: Vec<u8>,
@@ -104,7 +108,14 @@ impl Preview {
         }
     }
 }
-fn run(db: &Manager, id: String, task: Task, input: Value) -> Result<Output> {
+fn run(
+    db: &Manager,
+    id: String,
+    task: Task,
+    input: Value,
+    step: &Progress,
+    cancel: &AtomicBool,
+) -> Result<Output> {
     let slot = db.get(&id)?;
     ensure!(
         slot.spec.lock().unwrap().task == task,
@@ -113,7 +124,17 @@ fn run(db: &Manager, id: String, task: Task, input: Value) -> Result<Output> {
     if !slot.ready() {
         db.load(&slot)?
     }
-    let result = db.infer(&slot, input, |_| true)?;
+    ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
+    let output = db.infer(&slot, input, |chunk| {
+        if let Some((i, total)) = chunk.split_once('/') {
+            if let (Ok(i), Ok(n)) = (i.parse::<usize>(), total.parse::<usize>()) {
+                *step.lock().unwrap() = (i.min(n), n);
+            }
+        }
+        !cancel.load(Ordering::Relaxed)
+    });
+    ensure!(!cancel.load(Ordering::Relaxed), "Cancelled");
+    let result = output?;
     let device = slot.status.lock().unwrap().actual.clone();
     let (image, objects, summary) = if task == Task::Image {
         (
@@ -236,8 +257,13 @@ impl App {
                         let id=view.model.clone();
                         let (tx,rx)=mpsc::channel();
                         view.job=Some(rx);
-                        view.status=format!("Running {id}…");
-                        std::thread::spawn(move||{let _=tx.send(run(&db,id,task,input));});
+                        view.started=Some(Instant::now());
+                        view.step=Arc::new(Progress::new((0,0)));
+                        view.cancel=Arc::new(AtomicBool::new(false));
+                        let step=view.step.clone();
+                        let cancel=view.cancel.clone();
+                        view.status.clear();
+                        std::thread::spawn(move||{let _=tx.send(run(&db,id,task,input,&step,&cancel));});
                     }
                     if let Some(p)=&view.preview{
                         if generate && ui.button("Save PNG").clicked(){
@@ -250,7 +276,52 @@ impl App {
                 });
             });
             if view.job.is_some() {
-                ui.spinner();
+                let (step, total) = *view.step.lock().unwrap();
+                let secs = view
+                    .started
+                    .map(|t| t.elapsed().as_secs())
+                    .unwrap_or_default();
+                let device = self
+                    .db
+                    .get(&view.model)
+                    .map(|slot| {
+                        let requested = slot.spec.lock().unwrap().backend.clone();
+                        let s = slot.status.lock().unwrap();
+                        if s.actual.is_empty() {
+                            requested
+                        } else {
+                            s.actual.clone()
+                        }
+                    })
+                    .unwrap_or_default();
+                let phase = if view.cancel.load(Ordering::Relaxed) {
+                    "Stopping after current step".to_string()
+                } else if !generate {
+                    "Detecting objects".into()
+                } else if step == 0 {
+                    "Preparing model and first step".into()
+                } else if step >= total {
+                    "Decoding image".into()
+                } else {
+                    format!("Denoising • {step} / {total}")
+                };
+                ui.horizontal_wrapped(|ui| {
+                    ui.spinner();
+                    ui.label(format!(
+                        "{device}   /   {phase}   /   {}:{:02}",
+                        secs / 60,
+                        secs % 60
+                    ));
+                    if generate && (total == 0 || step < total) && ui.button("Cancel").clicked() {
+                        view.cancel.store(true, Ordering::Relaxed);
+                    }
+                });
+                if generate {
+                    ui.add(
+                        eg::ProgressBar::new(step as f32 / total.max(1) as f32).show_percentage(),
+                    );
+                }
+                ui.ctx().request_repaint_after(Duration::from_millis(200));
             }
             if !view.status.is_empty() {
                 ui.label(&view.status);
@@ -305,16 +376,34 @@ mod tests {
             spec.backend = "CPU".into();
             let id = spec.id.clone();
             let slot = db.register(spec)?;
+            let step = Progress::new((0, 0));
+            let cancel = AtomicBool::new(false);
             if task == Task::Detect {
                 let photo = fs::read(root.join("bus.jpg"))?;
                 decode(&photo)?;
-                let output = run(&db, id, task, json!({"image":STANDARD.encode(photo)}))?;
+                let output = run(
+                    &db,
+                    id,
+                    task,
+                    json!({"image":STANDARD.encode(photo)}),
+                    &step,
+                    &cancel,
+                )?;
                 assert!(output
                     .objects
                     .iter()
                     .any(|o| o["label"] == "bus" && o["box"][2].as_i64() > o["box"][0].as_i64()));
             } else {
-                let output = run(&db, id, task, json!({"prompt":"A green tree in a meadow"}))?;
+                let output = run(
+                    &db,
+                    id,
+                    task,
+                    json!({"prompt":"A green tree in a meadow"}),
+                    &step,
+                    &cancel,
+                )?;
+                let (done, total) = *step.lock().unwrap();
+                assert!(total > 0 && done == total);
                 assert_eq!(decode(&output.image.unwrap())?.1, (512, 512));
             }
             slot.unload(true);
