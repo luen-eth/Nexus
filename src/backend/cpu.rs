@@ -1,4 +1,4 @@
-//! CPU projections with runtime AVX2/FMA dispatch and a portable scalar fallback.
+//! CPU projections with Apple Accelerate, runtime AVX2/FMA dispatch and a portable scalar fallback.
 //! Default execution is single-threaded. Explicitly configured private thread
 //! pools are used only above a conservative work threshold.
 use rayon::prelude::*;
@@ -27,10 +27,19 @@ impl CpuBackend {
                 threads: 1,
             };
         }
+        #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+        {
+            Self {
+                dot: dot_accelerate,
+                kernel: "accelerate-vdsp",
+                ..Self::scalar()
+            }
+        }
+        #[cfg(not(all(target_os = "macos", target_arch = "aarch64")))]
         Self::scalar()
     }
 
-    /// Ordered scalar baseline, also used automatically on non-AVX2/FMA CPUs.
+    /// Ordered scalar baseline, also used when no optimized kernel is available.
     pub fn scalar() -> Self {
         Self {
             dot: dot_scalar,
@@ -174,6 +183,23 @@ impl CpuBackend {
         }
         Ok(out)
     }
+}
+
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+fn dot_accelerate(a: &[f32], b: &[f32]) -> f32 {
+    #[link(name = "Accelerate", kind = "framework")]
+    extern "C" {
+        fn vDSP_dotpr(a: *const f32, ia: isize, b: *const f32, ib: isize, out: *mut f32, n: usize);
+    }
+    let n = a.len().min(b.len());
+    if n < 32 {
+        return dot_scalar(a, b);
+    }
+    let mut result = 0.0;
+    // SAFETY: both inputs contain n contiguous floats at unit stride. The
+    // output is a distinct writable float, live until the synchronous call returns.
+    unsafe { vDSP_dotpr(a.as_ptr(), 1, b.as_ptr(), 1, &mut result, n) };
+    result
 }
 
 fn dot_scalar(a: &[f32], b: &[f32]) -> f32 {

@@ -218,6 +218,8 @@ fn production_cpu_matvec_matches_f64_for_ragged_unaligned_inputs() {
     let dispatched = CpuBackend::new();
     let scalar = CpuBackend::scalar();
     assert_eq!(dispatched.thread_count(), 1);
+    #[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+    assert_eq!(dispatched.matvec_kernel(), "accelerate-vdsp");
     #[cfg(any(target_arch = "x86", target_arch = "x86_64"))]
     if std::is_x86_feature_detected!("avx2") && std::is_x86_feature_detected!("fma") {
         assert_eq!(dispatched.matvec_kernel(), "avx2-fma");

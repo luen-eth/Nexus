@@ -394,7 +394,7 @@ fn explicit_cpu_thread_limit_is_applied_to_benchmark_and_run() {
     assert_eq!(report["cpu_matvec_thread_limit"], 1);
     assert!(matches!(
         report["cpu_matvec_kernel"].as_str(),
-        Some("scalar" | "avx2-fma")
+        Some("scalar" | "avx2-fma" | "accelerate-vdsp")
     ));
     assert!(report["backend_features"]
         .as_array()
