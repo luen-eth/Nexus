@@ -1,6 +1,6 @@
 [package]
 name = "nexus"
-version = "0.3.0-beta.9"
+version = "0.3.0-beta.10"
 edition = "2021"
 description = "High-performance AI inference engine combining TurboQuant, llama.cpp, and MLX best practices"
 authors = ["Nexus Contributors"]
@@ -66,6 +66,7 @@ tempfile = "3.0"
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 nexus-npu = { path="desktop/nexus-npu", features=["full"] }
+semver = { version = "1", features = ["serde"] }
 pulldown-cmark = { version = "0.13.6", default-features = false }
 eframe = {version="0.31.1", default-features=false, features=["glow","default_fonts"]}
 image = { version="0.25.10", default-features=false, features=["png","jpeg"] }

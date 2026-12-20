@@ -1,5 +1,31 @@
 use super::*;
 
+pub(super) fn unload_button(ui: &mut Ui) -> eg::Response {
+    let (_, rect) = ui.allocate_space(Vec2::splat(32.));
+    let response = ui.interact(rect, eg::Id::new("chat-unload"), eg::Sense::click());
+    response.widget_info(|| {
+        eg::WidgetInfo::labeled(
+            eg::WidgetType::Button,
+            ui.is_enabled(),
+            "Unload model and return to model selection",
+        )
+    });
+    let style = ui.style().interact(&response);
+    let ink = style.fg_stroke.color;
+    let p = ui.painter();
+    p.rect_filled(rect, 8, style.weak_bg_fill);
+    let at = |x, y| rect.center() + eg::vec2(x, y);
+    p.add(eg::Shape::convex_polygon(
+        vec![at(0., -7.), at(8., 2.), at(-8., 2.)],
+        ink,
+        Stroke::NONE,
+    ));
+    p.rect_filled(eg::Rect::from_min_max(at(-8., 4.), at(8., 7.)), 1, ink);
+    response
+        .on_hover_cursor(eg::CursorIcon::PointingHand)
+        .on_hover_text("Unload model and return to model selection")
+}
+
 fn violet(ui: &Ui) -> C {
     if ui.visuals().dark_mode {
         C::from_rgb(190, 182, 255)
@@ -89,7 +115,13 @@ fn profile_labels(spec: &Spec) -> (String, String) {
     (name, detail)
 }
 
-pub(super) fn profile(ui: &mut Ui, spec: &Spec, pending: bool, enabled: bool) -> bool {
+pub(super) fn profile(
+    ui: &mut Ui,
+    spec: &Spec,
+    pending: bool,
+    loaded: bool,
+    enabled: bool,
+) -> bool {
     let dark = ui.visuals().dark_mode;
     ui.add_space(3.);
     let (line, _) = ui.allocate_exact_size(eg::vec2(ui.available_width(), 1.), eg::Sense::hover());
@@ -107,27 +139,47 @@ pub(super) fn profile(ui: &mut Ui, spec: &Spec, pending: bool, enabled: bool) ->
         ui.set_height(50.);
         ui.spacing_mut().item_spacing.x = 12.;
         brand::show_sized(ui, &spec.path, &spec.id, 40.);
-        if capabilities::thinking(spec) {
-            capabilities::brain(ui);
-        }
-        if capabilities::vision(spec) {
-            capabilities::eye(ui);
-        }
-        let w = (ui.available_width() - 215.).max(80.);
+        // Keep the capability columns independent of device badge and action widths.
+        let gap = ui.spacing().item_spacing.x;
+        let w = (ui.available_width() - 206. - 19. - 21. - 3. * gap).max(60.);
         ui.allocate_ui_with_layout(eg::vec2(w, 40.), Layout::top_down(Align::Min), |ui| {
             ui.spacing_mut().item_spacing.y = 2.;
             ui.add(eg::Label::new(Text::new(name).size(16.).strong()).truncate())
                 .on_hover_text(&spec.id);
-            label(ui, detail);
+            ui.add(
+                eg::Label::new(Text::new(&detail).size(13.).color(if dark {
+                    SOFT
+                } else {
+                    C::from_rgb(84, 95, 122)
+                }))
+                .truncate(),
+            )
+            .on_hover_text(detail);
         });
+        if capabilities::thinking(spec) {
+            capabilities::brain(ui);
+        } else {
+            ui.allocate_space(eg::vec2(19., 18.));
+        }
+        if capabilities::vision(spec) {
+            capabilities::eye(ui);
+        } else {
+            ui.allocate_space(eg::vec2(21., 18.));
+        }
         ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
             let activate = ui
                 .add_enabled(
                     enabled,
                     Button::new(
-                        Text::new(if pending { "Loading…" } else { "Load & chat" })
-                            .color(C::WHITE)
-                            .strong(),
+                        Text::new(if pending {
+                            "Loading…"
+                        } else if loaded {
+                            "Open chat"
+                        } else {
+                            "Load & chat"
+                        })
+                        .color(C::WHITE)
+                        .strong(),
                     )
                     .min_size(eg::vec2(116., 35.))
                     .fill(ACC)
@@ -304,6 +356,40 @@ mod tests {
         }
     }
     #[test]
+    fn profile_names_align_with_or_without_capabilities() {
+        let dir = tempfile::tempdir().unwrap();
+        for part in [
+            "vision_embeddings_model.xml",
+            "vision_embeddings_model.bin",
+            "text_embeddings_per_layer_model.xml",
+        ] {
+            fs::write(dir.path().join(format!("openvino_{part}")), []).unwrap();
+        }
+        let mut spec = Spec::from_path(dir.path().into());
+        spec.id = "First model".into();
+        spec.task = Task::Chat;
+        assert!(capabilities::vision(&spec) && capabilities::thinking(&spec));
+        let out = eg::Context::default().run(Default::default(), |ctx| {
+            eg::CentralPanel::default().show(ctx, |ui| {
+                profile(ui, &spec, false, false, true);
+                let mut plain = spec.clone();
+                plain.id = "Second model".into();
+                plain.path = dir.path().join("plain");
+                profile(ui, &plain, false, true, true);
+            });
+        });
+        let x = |prefix: &str| {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    eg::Shape::Text(t) if t.galley.text().starts_with(prefix) => Some(t.pos.x),
+                    _ => None,
+                })
+                .unwrap()
+        };
+        assert_eq!(x("First"), x("Second"));
+    }
+    #[test]
     fn layout_fits_both_themes() {
         let ctx = eg::Context::default();
         for (width, dark) in [(570., true), (570., false), (840., false)] {
@@ -328,9 +414,10 @@ mod tests {
                     eg::CentralPanel::default().show(ctx, |ui| {
                         let edge = ui.max_rect().right();
                         heading(ui, 4);
-                        profile(ui, &spec, false, true);
+                        profile(ui, &spec, false, false, true);
+                        profile(ui, &spec, false, true, true);
                         spec.id = "a long custom profile ".repeat(7);
-                        profile(ui, &spec, true, false);
+                        profile(ui, &spec, true, false, false);
                         question(ui, "selam");
                         question(ui, &"uzun bir soru ".repeat(42));
                         reply(ui, &spec, "Selam! Nasılsınız?");
@@ -341,4 +428,89 @@ mod tests {
             );
         }
     }
+}
+
+#[cfg(all(windows, test))]
+#[tokio::test]
+#[ignore = "Requires NEXUS_TEST_GGUF and the packaged llama directory beside the test binary"]
+async fn chat_back_and_unload() -> Result<()> {
+    let home = tempfile::tempdir()?;
+    let db = Manager::open(home.path().into(), Runtime::new("missing"))?;
+    let mut spec = Spec::from_path(std::env::var("NEXUS_TEST_GGUF")?.into());
+    spec.backend = "CPU".into();
+    spec.context = Some(2048);
+    let slot = db.fixture(spec.clone())?;
+    db.load(&slot)?;
+    let ctx = eg::Context::default();
+    let logo = ctx.load_texture(
+        "test",
+        eg::ColorImage::new([1, 1], C::WHITE),
+        Default::default(),
+    );
+    let mut app = App::new(db, Default::default(), logo);
+    app.selection = spec.id;
+    app.conversation.input = "draft".into();
+    let frame = |app: &mut App, events| {
+        ctx.run(
+            eg::RawInput {
+                events,
+                screen_rect: Some(eg::Rect::from_min_size(
+                    eg::Pos2::ZERO,
+                    eg::vec2(880., 800.),
+                )),
+                ..Default::default()
+            },
+            |ctx| {
+                eg::CentralPanel::default().show(ctx, |ui| app.chat(ui));
+            },
+        )
+    };
+    for (label, picker, loaded) in [
+        ("Back to models", true, true),
+        ("Open chat", false, true),
+        ("Unload", true, false),
+    ] {
+        frame(&mut app, vec![]);
+        let out = frame(&mut app, vec![]);
+        let pos = if !loaded {
+            ctx.read_response(eg::Id::new("chat-unload"))
+                .expect("Missing unload icon")
+                .rect
+                .center()
+        } else {
+            out.shapes
+                .iter()
+                .find_map(|s| match &s.shape {
+                    eg::Shape::Text(t) if t.galley.text().contains(label) => {
+                        Some(t.pos + t.galley.size() * 0.5)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("Missing action {label}"))
+        };
+        for pressed in [true, false] {
+            frame(
+                &mut app,
+                vec![
+                    eg::Event::PointerMoved(pos),
+                    eg::Event::PointerButton {
+                        pos,
+                        button: eg::PointerButton::Primary,
+                        pressed,
+                        modifiers: Default::default(),
+                    },
+                ],
+            );
+        }
+        if !loaded {
+            assert!(matches!(
+                app.rx.recv_timeout(Duration::from_secs(10))?,
+                Event::ChatModel(Ok(None))
+            ));
+        }
+        assert_eq!(app.picking_chat, picker, "{label}");
+        assert_eq!(slot.ready(), loaded, "{label}");
+        assert_eq!(app.conversation.input, "draft");
+    }
+    Ok(())
 }

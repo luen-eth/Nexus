@@ -19,7 +19,16 @@ mod history;
 mod images;
 mod keys;
 mod markdown;
-const TABS: [&str; 6] = ["Dashboard", "Chat", "Models", "Server", "Audio", "Images"];
+mod updates;
+const TABS: [&str; 7] = [
+    "Dashboard",
+    "Chat",
+    "Models",
+    "Server",
+    "Audio",
+    "Images",
+    "Updates",
+];
 fn label(ui: &mut Ui, value: impl Into<String>) {
     ui.label(
         Text::new(value.into())
@@ -608,6 +617,7 @@ enum Discovery {
     Files(hub::Package),
 }
 enum Event {
+    ChatModel(Result<Option<String>, String>),
     Started,
     Status(String),
     Discovery(u64, Result<Discovery, String>),
@@ -665,6 +675,9 @@ use history::{Conversation, History};
 struct App {
     logo: eg::TextureHandle,
     db: Arc<Manager>,
+    updates: updates::Updates,
+    picking_chat: bool,
+    chat_transition: bool,
     tab: usize,
     chip: usize,
     dark: bool,
@@ -717,7 +730,10 @@ impl App {
         Self {
             logo,
             history: History::open(&db.home),
+            updates: updates::Updates::open(&db.home),
             db,
+            picking_chat: false,
+            chat_transition: false,
             tab: 0,
             chip: if cfg!(target_os = "macos") { 0 } else { 2 },
             dark: false,
@@ -1033,6 +1049,7 @@ impl App {
                                 if matches!(v.task, Task::Chat | Task::Vlm) {
                                     if !self.busy {
                                         self.tab = 1;
+                                        self.picking_chat = false;
 
                                         self.history.switch(
                                             &mut self.conversation,
@@ -1889,6 +1906,28 @@ impl App {
             }
         });
     }
+    fn chat_model(&mut self, slot: Arc<Slot>, load: bool) {
+        self.chat_transition = true;
+        self.picking_chat = true;
+        self.job(
+            if load {
+                "Loading model…"
+            } else {
+                "Releasing model memory…"
+            },
+            move |db| {
+                let result = if load {
+                    db.load(&slot)
+                        .map(|_| Some(slot.spec.lock().unwrap().id.clone()))
+                        .map_err(|e| clean(&format!("{e:#}")))
+                } else {
+                    slot.unload(true);
+                    Ok(None)
+                };
+                Ok(Event::ChatModel(result))
+            },
+        );
+    }
     fn chat(&mut self, ui: &mut Ui) {
         let mut options: Vec<_> = self
             .db
@@ -1933,7 +1972,7 @@ impl App {
                 device: String::new(),
             });
         }
-        let Some(first) = options.first() else {
+        let Some(first) = options.first().filter(|_| !self.picking_chat) else {
             let profiles: Vec<_> = self
                 .db
                 .list()
@@ -1951,11 +1990,22 @@ impl App {
             panel(ui, |u| {
                 let browse = chat_view::heading(u, profiles.len());
                 for (slot, spec, pending) in profiles {
-                    if chat_view::profile(u, &spec, pending, !loading && !self.busy) {
-                        self.history
-                            .switch(&mut self.conversation, &self.selection, &spec.id);
-                        self.selection = spec.id.clone();
-                        self.manage(slot, true);
+                    let loaded = slot.ready();
+                    if chat_view::profile(
+                        u,
+                        &spec,
+                        pending,
+                        loaded,
+                        !loading && !self.busy && !self.chat_transition,
+                    ) {
+                        if loaded {
+                            self.history
+                                .switch(&mut self.conversation, &self.selection, &spec.id);
+                            self.selection = spec.id;
+                            self.picking_chat = false;
+                        } else {
+                            self.chat_model(slot, true);
+                        }
                     }
                 }
                 if browse {
@@ -1976,6 +2026,27 @@ impl App {
         if !options.iter().any(|m| m.spec.id == old) && !self.busy {
             self.selection = first.spec.id.clone();
         }
+        ui.horizontal(|ui| {
+            if ui
+                .add_enabled(!self.busy, Button::new("←  Back to models"))
+                .on_hover_text("Keep the model loaded and return to model selection")
+                .clicked()
+            {
+                self.picking_chat = true;
+            }
+            if let Ok(slot) = self.db.get(&self.selection) {
+                if slot.ready()
+                    && ui
+                        .add_enabled(!self.busy, chat_view::unload_button)
+                        .clicked()
+                {
+                    self.chat_model(slot, false);
+                }
+            }
+        });
+        if self.picking_chat {
+            return;
+        }
         let reset = chat_header::show(ui, &options, &mut self.selection, self.busy);
         self.history
             .switch(&mut self.conversation, &old, &self.selection);
@@ -1995,7 +2066,7 @@ impl App {
         let thinking = capabilities::thinking(&active.spec);
         let mut resume = false;
         panel(ui, |ui| {
-            let height = (ui.ctx().screen_rect().height() - 405.).max(132.);
+            let height = (ui.ctx().screen_rect().height() - 443.).max(132.);
             eg::ScrollArea::vertical()
                 .id_salt(("chat history", &self.conversation.id))
                 .stick_to_bottom(true)
@@ -2427,9 +2498,24 @@ impl App {
 }
 impl eframe::App for App {
     fn update(&mut self, ctx: &eg::Context, _: &mut eframe::Frame) {
+        self.updates.tick();
         ctx.request_repaint_after(Duration::from_millis(if self.busy { 40 } else { 500 }));
         while let Ok(event) = self.rx.try_recv() {
             match event {
+                Event::ChatModel(result) => {
+                    self.chat_transition = false;
+                    match result {
+                        Ok(Some(id)) => {
+                            self.history
+                                .switch(&mut self.conversation, &self.selection, &id);
+                            self.selection = id;
+                            self.picking_chat = false;
+                            self.notice.clear();
+                        }
+                        Ok(None) => self.notice = "Model unloaded".into(),
+                        Err(e) => self.notice = e,
+                    }
+                }
                 Event::Started => {
                     self.online = true;
                     self.notice = "Server started".into()
@@ -2533,11 +2619,12 @@ impl eframe::App for App {
                     ui.image((self.logo.id(), Vec2::splat(40.)));
                     ui.label(Text::new("Nexus").size(23.).strong().color(C::WHITE));
                 });
-                let compact = self.tab == 1 && ui.available_height() < 640.;
+                let compact =
+                    ui.available_height() < 570. || (self.tab == 1 && ui.available_height() < 700.);
                 ui.add_space(if compact { 6. } else { 29. });
                 ui.label(Text::new("WORKSPACE").size(11.).color(SOFT));
                 ui.add_space(6.);
-                for i in [0, 1, 4, 5, 2, 3] {
+                for i in [0, 1, 4, 5, 2, 3, 6] {
                     let t = &TABS[i];
                     let (rect, click) = ui.allocate_exact_size(
                         Vec2::new(ui.available_width(), if compact { 30. } else { 43. }),
@@ -2588,6 +2675,22 @@ impl eframe::App for App {
                                     ],
                                     stroke,
                                 ));
+                            }
+                        }
+                        6 => {
+                            let at = |x, y| a + eg::vec2(x, y);
+                            pen.line_segment([at(0., -8.), at(0., 3.)], stroke);
+                            pen.add(eg::Shape::line(
+                                vec![at(-5., -2.), at(0., 3.), at(5., -2.)],
+                                stroke,
+                            ));
+                            pen.line_segment([at(-7., 7.), at(7., 7.)], stroke);
+                            if self.updates.available() {
+                                pen.circle_filled(
+                                    rect.right_center() - eg::vec2(12., 0.),
+                                    4.,
+                                    MINT,
+                                );
                             }
                         }
                         5 => {
@@ -2767,6 +2870,15 @@ impl eframe::App for App {
                         2 => self.models(ui),
                         4 => self.audio_page(ui),
                         5 => self.image_page(ui),
+                        6 => self.updates.show(
+                            ui,
+                            self.busy
+                                || self.audio.running
+                                || self.images.running()
+                                || self.chat_transition
+                                || !self.downloads.is_empty()
+                                || self.stop.is_some(),
+                        ),
                         _ => self.server(ui),
                     });
             });

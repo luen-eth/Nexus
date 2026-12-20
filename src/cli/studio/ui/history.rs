@@ -227,8 +227,8 @@ impl App {
                     let response = response
                         .on_hover_cursor(eg::CursorIcon::PointingHand)
                         .on_hover_text(format!("{name}\n{model}\nRight-click to delete"));
-                    if !self.busy {
-                        if response.clicked() && !active {
+                    if !self.busy && !self.chat_transition {
+                        if response.clicked() && (!active || self.picking_chat) {
                             open = Some(chat.id.clone());
                         }
                         response.context_menu(|ui| {
@@ -241,6 +241,7 @@ impl App {
                 }
             });
         if let Some(id) = open {
+            self.picking_chat = false;
             self.history
                 .select(&id, &mut self.conversation, &mut self.selection);
         }

@@ -31,6 +31,9 @@ struct Output {
     summary: String,
 }
 impl Images {
+    pub(super) fn running(&self) -> bool {
+        self.modes.iter().any(|w| w.job.is_some())
+    }
     pub(super) fn select(&mut self, task: Task, id: String) {
         self.generate = task == Task::Image;
         let view = &mut self.modes[self.generate as usize];
