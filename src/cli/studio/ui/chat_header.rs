@@ -7,7 +7,16 @@ pub(super) struct Model {
 }
 
 // Keep custom profile IDs intact. Make common catalog filenames easier to scan.
-fn title_for(id: &str) -> String {
+pub(super) fn title_for(id: &str) -> String {
+    if id == "Gemma-4-E2B-IT-NPU" {
+        return "Gemma 4 E2B  ·  NPU".into();
+    }
+    if let Some(size) = id
+        .strip_prefix("whisper-")
+        .and_then(|s| s.strip_suffix("-fp16-ov"))
+    {
+        return format!("Whisper {}  ·  FP16", size.replace(".en", " English"));
+    }
     if let Some(rest) = id
         .strip_prefix("gemma-4-")
         .or_else(|| id.strip_prefix("Gemma-4-"))

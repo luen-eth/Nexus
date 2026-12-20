@@ -44,7 +44,7 @@ fn load(db: &Manager, id: &str, task: Task) -> Result<Arc<Slot>> {
     }
     Ok(slot)
 }
-fn english_only(spec: &Spec) -> bool {
+pub(super) fn english_only(spec: &Spec) -> bool {
     let name = spec
         .path
         .file_name()
@@ -250,24 +250,41 @@ impl Voice {
         }
     }
 }
-fn choose(ui: &mut Ui, title_text: &str, id: &mut String, models: &[Spec]) -> bool {
+fn choose(db: &Manager, ui: &mut Ui, title_text: &str, id: &mut String, models: &[Spec]) -> bool {
     let prior = id.clone();
     if !models.iter().any(|s| s.id == *id) {
         *id = models.first().map(|s| s.id.clone()).unwrap_or_default();
     }
-    label(ui, title_text);
+    ui.horizontal(|ui| {
+        if let Some(spec) = models.iter().find(|s| s.id == *id) {
+            brand::show(ui, &spec.path, id);
+        }
+        ui.strong(title_text);
+    });
     eg::ComboBox::from_id_salt(title_text)
         .width((ui.available_width() - 10.).max(100.))
         .selected_text(if id.is_empty() {
-            "No model installed"
+            "No model installed".to_string()
         } else {
-            id.as_str()
+            chat_header::title_for(id)
         })
         .show_ui(ui, |ui| {
             for s in models {
                 ui.selectable_value(id, s.id.clone(), format!("{}   /   {}", s.id, s.backend));
             }
         });
+    if let Ok(slot) = db.get(id) {
+        let state = slot.status.lock().unwrap().clone();
+        let preferred = slot.spec.lock().unwrap().backend.clone();
+        label(
+            ui,
+            format!(
+                "{} · {}",
+                state.phase,
+                execution(&preferred, if slot.ready() { &state.actual } else { "" })
+            ),
+        );
+    }
     prior != *id
 }
 impl App {
@@ -327,32 +344,19 @@ impl App {
             });
             ui.add_enabled_ui(!v.busy(), |ui| {
                 ui.columns(2, |cols| {
-                    let left = choose(
+                    choose(
+                        &db,
                         &mut cols[0],
                         "Speech recognition",
                         &mut v.recognition,
                         &ears,
                     );
-                    let right = choose(&mut cols[1], "Reply model", &mut v.chat, &chats);
-                    if left || right {
-                        v.reset();
-                    }
+                    choose(&db, &mut cols[1], "Reply model", &mut v.chat, &chats);
                 });
                 ui.horizontal_wrapped(|ui| {
                     ui.checkbox(&mut v.muted, "Text reply only");
                     if !v.muted {
                         label(ui, "Local system voice");
-                    }
-                    for (role, id) in [("Speech", &v.recognition), ("Chat", &v.chat)] {
-                        if let Ok(slot) = db.get(id) {
-                            let status = slot.status.lock().unwrap().clone();
-                            let backend = if slot.ready() && !status.actual.is_empty() {
-                                status.actual
-                            } else {
-                                slot.spec.lock().unwrap().backend.clone()
-                            };
-                            label(ui, format!("{role} • {backend}"));
-                        }
                     }
                 });
             });
@@ -422,6 +426,7 @@ impl App {
                         v.job = Some(rx);
                         v.cancelled = Arc::default();
                         let cancel = v.cancelled.clone();
+                        let db = db.clone();
                         std::thread::spawn(move || {
                             if let Err(e) = turn(&db, req, &tx, &cancel) {
                                 let _ = tx.send(Update::Error(format!("{e:#}")));
@@ -457,11 +462,7 @@ impl App {
             panel(ui, |ui| {
                 title(
                     ui,
-                    if cfg!(windows) {
-                        "Recommended for Intel NPU"
-                    } else {
-                        "Voice models"
-                    },
+                    &format!("Recommended for {}", LANGUAGES[self.audio.language].0),
                 );
                 label(
                     ui,
@@ -476,7 +477,12 @@ impl App {
                 } else {
                     "bartowski/SmolLM2-135M-Instruct-GGUF"
                 };
-                let mut choices = vec![("Speech", "OpenVINO/whisper-base-fp16-ov"), ("Chat", chat)];
+                let mut choices: Vec<_> = recommendations(lang)
+                    .into_iter()
+                    .filter(|(repo, _)| repo.contains("whisper"))
+                    .map(|(repo, caption)| (caption, repo))
+                    .collect();
+                choices.push(("Chat", chat));
                 if cfg!(windows) {
                     choices.push(("Chat", "OpenVINO/gemma-4-E2B-it-int4-cw-ov"));
                     choices.push(("Chat", "OpenVINO/LFM2.5-1.2B-Instruct-int4-gq-ov"));
@@ -486,9 +492,29 @@ impl App {
                     ui.horizontal_wrapped(|ui| {
                         brand::show(ui, Path::new(""), repo);
                         ui.strong(repo);
-                        label(ui, kind);
+                        label(
+                            ui,
+                            if repo.contains("whisper") {
+                                if repo.contains(".en-") {
+                                    "English only"
+                                } else {
+                                    "Multilingual"
+                                }
+                            } else {
+                                kind
+                            },
+                        );
                         right(ui, |ui| {
-                            if ui.button("View files").clicked() {
+                            if recommended(
+                                ui,
+                                &db,
+                                repo,
+                                if repo.contains("whisper") {
+                                    &mut v.recognition
+                                } else {
+                                    &mut v.chat
+                                },
+                            ) {
                                 open = Some(repo);
                             }
                         });
@@ -597,4 +623,14 @@ fn npu_conversation() -> Result<()> {
         assert!(spoken);
     }
     Ok(())
+}
+
+#[test]
+fn changing_inputs_keeps_history_until_explicit_reset() {
+    let mut v = Voice::default();
+    v.history.push(("hello".into(), "hi".into()));
+    v.stop();
+    assert_eq!(v.history.len(), 1);
+    v.reset();
+    assert!(v.history.is_empty());
 }

@@ -16,6 +16,24 @@ impl Default for KeyPanel {
     }
 }
 impl KeyPanel {
+    pub(super) fn confirm(&mut self, ctx: &eg::Context) {
+        let Some(key) = &self.fresh else { return };
+        let mut done = false;
+        eg::Modal::new("save-key".into()).show(ctx,|ui|{
+ ui.set_max_width(440.);
+ title(ui,"Save your API key");
+ label(ui,"Copy it now. Only the hash is saved and the key cannot be recovered after closing.");
+ ui.monospace(format!("{}…{}",&key[..7],&key[key.len()-4..]));
+ if primary(ui,"Copy new key"){ui.ctx().copy_text(key.clone());self.note="New key copied".into();}
+ label(ui,&self.note);
+ done=ui.button("I have saved my key · Close").clicked();
+ });
+        if done {
+            self.fresh = None;
+            self.note.clear();
+        }
+    }
+
     pub(super) fn show(&mut self, ui: &mut Ui, home: &Path, keys: &api::Keys) {
         ui.horizontal_wrapped(|ui| {
             title(ui, "API keys");
@@ -105,21 +123,6 @@ impl KeyPanel {
                 }
             }
         });
-        if let Some(key) = &self.fresh {
-            let mut close = false;
-            ui.horizontal_wrapped(|ui| {
-                ui.monospace(format!("{}…{}", &key[..7], &key[key.len() - 4..]));
-                if ui.button("Copy new key").clicked() {
-                    ui.ctx().copy_text(key.clone());
-                    self.note = "New key copied".into();
-                }
-                close = ui.button("Done").clicked();
-                label(ui, "Copy before closing. Only a hash is stored.");
-            });
-            if close {
-                self.fresh = None;
-            }
-        }
         let now = chrono::Utc::now().timestamp();
         for key in list.entries {
             ui.separator();

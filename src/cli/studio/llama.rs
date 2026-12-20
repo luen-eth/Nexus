@@ -332,6 +332,7 @@ fn stream(
         let mut timings = Value::Null;
         let mut first = None;
         let mut ended = false;
+        let mut reason = Value::Null;
         for l in BufReader::new(res).lines() {
             let l = l?;
             let Some(raw) = l.strip_prefix("data: ") else {
@@ -356,6 +357,9 @@ fn stream(
                 }
                 text.push_str(s);
             }
+            if frame["choices"][0]["finish_reason"].is_string() {
+                reason = frame["choices"][0]["finish_reason"].clone();
+            }
             if frame["usage"].is_object() {
                 usage = frame["usage"].clone();
             }
@@ -369,7 +373,7 @@ fn stream(
             "No answer generated. Increase the response token limit."
         );
         Ok(
-            json!({"text":text,"tokens":usage["completion_tokens"].as_u64().or_else(||timings["predicted_n"].as_u64()).unwrap_or(0),"prompt_tokens":usage["prompt_tokens"],"context":ctx,"ttft_ms":first,"decode_tok_s":timings["predicted_per_second"],"timings":timings}),
+            json!({"text":text,"finish_reason":reason,"tokens":usage["completion_tokens"].as_u64().or_else(||timings["predicted_n"].as_u64()).unwrap_or(0),"prompt_tokens":usage["prompt_tokens"],"context":ctx,"ttft_ms":first,"decode_tok_s":timings["predicted_per_second"],"timings":timings}),
         )
     });
     for chunk in rx {

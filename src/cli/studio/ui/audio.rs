@@ -41,6 +41,33 @@ pub(super) struct Audio {
     pub running: bool,
 }
 
+fn recommended(ui: &mut Ui, db: &Manager, repo: &str, selected: &mut String) -> bool {
+    let folder = repo.replace('/', "--").to_ascii_lowercase();
+    let name = repo.rsplit('/').next().unwrap_or(repo);
+    let mut installed = vec![];
+    for slot in db.list() {
+        let spec = slot.spec.lock().unwrap();
+        if spec
+            .path
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .contains(&folder)
+            || spec.id.eq_ignore_ascii_case(name)
+        {
+            installed.push(spec.id.clone());
+        }
+    }
+    if installed.contains(selected) {
+        label(ui, "Selected");
+    } else if let Some(id) = installed.first() {
+        if ui.button("Use installed").clicked() {
+            *selected = id.clone();
+        }
+    } else {
+        return ui.button("Get model").clicked();
+    }
+    false
+}
 fn recommendations(lang: &str) -> Vec<(&'static str, &'static str)> {
     let recommendation = match lang {
         "ru" => "Russian • выберите для русской речи",
@@ -92,14 +119,16 @@ impl App {
             ui.horizontal_wrapped(|ui| {
                 ui.selectable_value(&mut self.audio.voice.files, false, "Voice chat");
                 ui.selectable_value(&mut self.audio.voice.files, true, "Audio files");
-                ui.separator();
+            });
+            ui.horizontal_wrapped(|ui| {
+                ui.strong("Language");
                 for (i, (name, _, _)) in LANGUAGES.iter().enumerate() {
                     if ui
                         .selectable_value(&mut self.audio.language, i, *name)
                         .changed()
                     {
                         self.audio.output.clear();
-                        self.audio.voice.reset();
+                        self.audio.voice.stop();
                     }
                 }
             });
@@ -116,7 +145,10 @@ impl App {
             .into_iter()
             .filter_map(|slot| {
                 let spec = slot.spec.lock().unwrap().clone();
-                matches!(spec.task, Task::Whisper | Task::Speech).then_some((spec, slot))
+                (matches!(spec.task, Task::Whisper | Task::Speech)
+                    && (lang == "en"
+                        || (spec.task == Task::Whisper && !voice::english_only(&spec))))
+                .then_some((spec, slot))
             })
             .collect();
         if !models.iter().any(|(spec, _)| spec.id == self.audio.id) {
@@ -145,7 +177,7 @@ impl App {
                 ui.horizontal_wrapped(|ui|{
                     brand::show(ui,&spec.path,&spec.id);
                     ui.strong(if stt {"Speech to text"}else{"Text to speech"});
-                    label(ui,format!("{}   /   {}",if slot.ready() && !state.actual.is_empty(){&state.actual}else{&spec.backend},state.phase));
+                    label(ui,format!("{}   /   {}",execution(&spec.backend,if slot.ready(){&state.actual}else{""}),state.phase));
                     if slot.ready(){
                         if ui.button("Unload").clicked(){self.manage(slot.clone(),false)}
                     }else if state.phase!="Loading"{
@@ -232,7 +264,7 @@ impl App {
                         label(ui, description);
                     });
                     right(ui, |ui| {
-                        if ui.button("View files").clicked() {
+                        if recommended(ui, &self.db, repo, &mut self.audio.id) {
                             self.tab = 2;
                             self.device = hub::Device::Npu;
                             self.category = hub::Category::Audio;

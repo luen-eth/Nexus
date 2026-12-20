@@ -212,12 +212,35 @@ impl App {
                     ui,
                     format!("Add {repo} to your library to run this test locally."),
                 );
-                download = primary(ui, "View model files");
+                if !generate && view.preview.is_some() {
+                    label(
+                        ui,
+                        "Photo ready · Get the model, then select Detect objects.",
+                    );
+                }
+                download = primary(ui, "Get required model");
             } else {
                 if !ids.contains(&view.model) {
                     view.model = ids[0].clone();
                 }
                 ui.add_enabled_ui(view.job.is_none(), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        if let Ok(slot) = self.db.get(&view.model) {
+                            let spec = slot.spec.lock().unwrap().clone();
+                            let state = slot.status.lock().unwrap().clone();
+                            brand::show(ui, &spec.path, &spec.id);
+                            label(
+                                ui,
+                                execution(
+                                    &spec.backend,
+                                    if slot.ready() { &state.actual } else { "" },
+                                ),
+                            );
+                        }
+                        if generate {
+                            label(ui, "512 × 512 PNG   /   20 steps");
+                        }
+                    });
                     eg::ComboBox::from_id_salt("image-model")
                         .width(ui.available_width())
                         .selected_text(&view.model)
@@ -229,49 +252,113 @@ impl App {
                 });
             }
             ui.add_space(6.);
-            ui.add_enabled_ui(view.job.is_none(),|ui|{
-                if generate{
-                    ui.add(eg::TextEdit::multiline(&mut view.prompt).desired_width(f32::INFINITY).desired_rows(3).hint_text("Describe a scene, lighting and style…"));
-                    label(ui,"512 × 512 PNG   /   20 steps   /   First generation may take several minutes");
+            ui.add_enabled_ui(view.job.is_none(), |ui| {
+                if generate {
+                    ui.strong("Image description");
+                    let field = ui.add(
+                        eg::TextEdit::multiline(&mut view.prompt)
+                            .margin(9)
+                            .background_color(ui.visuals().faint_bg_color)
+                            .desired_width(f32::INFINITY)
+                            .desired_rows(3)
+                            .hint_text("Describe a scene, lighting and style…"),
+                    );
+                    ui.painter().rect_stroke(
+                        field.rect,
+                        6,
+                        Stroke::new(
+                            if field.has_focus() { 2_f32 } else { 1_f32 },
+                            if field.has_focus() {
+                                ACC
+                            } else {
+                                ui.visuals().weak_text_color()
+                            },
+                        ),
+                        eg::StrokeKind::Outside,
+                    );
+                    label(ui, "First generation may take several minutes");
                 }
-                ui.horizontal_wrapped(|ui|{
-                    if !generate && ui.button("Choose photo").clicked(){
-                        if let Some(path)=rfd::FileDialog::new().add_filter("Image",&["jpeg","jpg","png"]).pick_file(){
-                            view.preview=None;
-                            view.status=(||->Result<String>{
-                                ensure!(fs::metadata(&path)?.len()<=32*1024*1024,"Choose an image up to 32 MiB");
-                                view.preview=Some(Preview::new(ui.ctx(),fs::read(&path)?)?);
-                                Ok(path.file_name().unwrap_or_default().to_string_lossy().into_owned())
-                            })().unwrap_or_else(|e|e.to_string());
+                ui.horizontal_wrapped(|ui| {
+                    if !generate && ui.button("Choose photo").clicked() {
+                        if let Some(path) = rfd::FileDialog::new()
+                            .add_filter("Image", &["jpeg", "jpg", "png"])
+                            .pick_file()
+                        {
+                            view.preview = None;
+                            view.status = (|| -> Result<String> {
+                                ensure!(
+                                    fs::metadata(&path)?.len() <= 32 * 1024 * 1024,
+                                    "Choose an image up to 32 MiB"
+                                );
+                                view.preview = Some(Preview::new(ui.ctx(), fs::read(&path)?)?);
+                                Ok(path
+                                    .file_name()
+                                    .unwrap_or_default()
+                                    .to_string_lossy()
+                                    .into_owned())
+                            })()
+                            .unwrap_or_else(|e| e.to_string());
                         }
                     }
-                    let ready=!ids.is_empty() && if generate{!view.prompt.trim().is_empty()}else{view.preview.is_some()};
-                    if ui.add_enabled_ui(ready,|ui|primary(ui,if generate{"Generate"}else{"Detect objects"})).inner{
-                        let input=if generate{json!({"prompt":view.prompt.trim()})}else{
-                            let p=view.preview.as_mut().unwrap();
+                    let ready = !ids.is_empty()
+                        && if generate {
+                            !view.prompt.trim().is_empty()
+                        } else {
+                            view.preview.is_some()
+                        };
+                    if ui
+                        .add_enabled_ui(ready, |ui| {
+                            primary(
+                                ui,
+                                if generate {
+                                    "Generate"
+                                } else {
+                                    "Detect objects"
+                                },
+                            )
+                        })
+                        .inner
+                    {
+                        let input = if generate {
+                            json!({"prompt":view.prompt.trim()})
+                        } else {
+                            let p = view.preview.as_mut().unwrap();
                             p.boxes.clear();
                             json!({"image":STANDARD.encode(&p.bytes)})
                         };
-                        if generate{view.preview=None;}
-                        let db=self.db.clone();
-                        let id=view.model.clone();
-                        let (tx,rx)=mpsc::channel();
-                        view.job=Some(rx);
-                        view.started=Some(Instant::now());
-                        view.step=Arc::new(Progress::new((0,0)));
-                        view.cancel=Arc::new(AtomicBool::new(false));
-                        let step=view.step.clone();
-                        let cancel=view.cancel.clone();
+                        if generate {
+                            view.preview = None;
+                        }
+                        let db = self.db.clone();
+                        let id = view.model.clone();
+                        let (tx, rx) = mpsc::channel();
+                        view.job = Some(rx);
+                        view.started = Some(Instant::now());
+                        view.step = Arc::new(Progress::new((0, 0)));
+                        view.cancel = Arc::new(AtomicBool::new(false));
+                        let step = view.step.clone();
+                        let cancel = view.cancel.clone();
                         view.status.clear();
-                        std::thread::spawn(move||{let _=tx.send(run(&db,id,task,input,&step,&cancel));});
+                        std::thread::spawn(move || {
+                            let _ = tx.send(run(&db, id, task, input, &step, &cancel));
+                        });
                     }
-                    if let Some(p)=&view.preview{
-                        if generate && ui.button("Save PNG").clicked(){
-                            if let Some(dest)=rfd::FileDialog::new().set_file_name("nexus.png").save_file(){
-                                view.status=match fs::write(&dest,&p.bytes){Ok(())=>format!("Saved {}",dest.display()),Err(e)=>e.to_string()};
+                    if let Some(p) = &view.preview {
+                        if generate && ui.button("Save PNG").clicked() {
+                            if let Some(dest) = rfd::FileDialog::new()
+                                .set_file_name("nexus.png")
+                                .save_file()
+                            {
+                                view.status = match fs::write(&dest, &p.bytes) {
+                                    Ok(()) => format!("Saved {}", dest.display()),
+                                    Err(e) => e.to_string(),
+                                };
                             }
                         }
-                        if ui.button("Clear").clicked(){view.preview=None; view.status.clear();}
+                        if ui.button("Clear").clicked() {
+                            view.preview = None;
+                            view.status.clear();
+                        }
                     }
                 });
             });
@@ -287,11 +374,7 @@ impl App {
                     .map(|slot| {
                         let requested = slot.spec.lock().unwrap().backend.clone();
                         let s = slot.status.lock().unwrap();
-                        if s.actual.is_empty() {
-                            requested
-                        } else {
-                            s.actual.clone()
-                        }
+                        execution(&requested, &s.actual)
                     })
                     .unwrap_or_default();
                 let phase = if view.cancel.load(Ordering::Relaxed) {

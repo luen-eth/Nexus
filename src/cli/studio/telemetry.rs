@@ -1,6 +1,7 @@
 use super::*;
 #[derive(Clone, Copy, Default)]
 pub struct Sample {
+    pub read_failed: bool,
     pub cpu: f32,
     pub gpu: Option<f32>,
     pub npu: Option<f32>,
@@ -114,6 +115,7 @@ mod windows_counters {
         }
         pub(super) fn sample(&self, s: &mut Sample) {
             if self.q == 0 || unsafe { PdhCollectQueryData(self.q) } != 0 {
+                s.read_failed = self.q != 0;
                 return;
             }
             let mut engines = HashMap::<String, f64>::new();

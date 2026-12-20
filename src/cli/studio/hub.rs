@@ -52,6 +52,9 @@ pub struct Entry {
     pub id: String,
     pub category: Category,
     pub description: String,
+    pub choice: String,
+    pub size: Option<u64>,
+    pub vram_mib: u64,
 }
 
 pub fn catalog() -> Vec<Entry> {
@@ -61,11 +64,10 @@ pub fn catalog() -> Vec<Entry> {
             id: m.repo.clone(),
             category: classify(&m.repo, ""),
             device: Device::for_path(Path::new(&m.choice)),
-            description: if m.vram_mib > 0 {
-                format!("{}  /  ~{} MiB VRAM at 8K", m.description, m.vram_mib)
-            } else {
-                m.description.clone()
-            },
+            description: m.description.clone(),
+            choice: m.choice.clone(),
+            vram_mib: m.vram_mib,
+            size: package_size(&m.files, &m.choice),
         })
         .collect()
 }
@@ -486,20 +488,7 @@ fn ir_file(n: &str) -> bool {
 }
 impl Package {
     pub fn size(&self, choice: &str) -> Option<u64> {
-        let mut total = 0u64;
-        for item in &self.files {
-            let n = name(item);
-            if safe(n)
-                && (if choice == "OpenVINO package" {
-                    ir_file(n)
-                } else {
-                    selected(n, choice)
-                })
-            {
-                total = total.checked_add(item["size"].as_u64()?)?;
-            }
-        }
-        (total > 0).then_some(total)
+        package_size(&self.files, choice)
     }
 
     fn folder(&self, dir: &Path, choice: &str) -> PathBuf {
@@ -718,4 +707,21 @@ fn gguf_shards_and_auxiliary_files() {
     ] {
         assert!(!main_gguf(f, &[]));
     }
+}
+
+fn package_size(files: &[Value], choice: &str) -> Option<u64> {
+    let mut total = 0u64;
+    for item in files {
+        let n = name(item);
+        if safe(n)
+            && (if choice == "OpenVINO package" {
+                ir_file(n)
+            } else {
+                selected(n, choice)
+            })
+        {
+            total = total.checked_add(item["size"].as_u64()?)?;
+        }
+    }
+    (total > 0).then_some(total)
 }

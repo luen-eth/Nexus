@@ -479,8 +479,123 @@ mod history_tests {
         assert_eq!(memory_text(gib, None), "1.0 GB");
     }
 }
+fn display_name(repo: &str, choice: &str) -> String {
+    if repo.eq_ignore_ascii_case("OpenVINO/gemma-4-E2B-it-int4-cw-ov") {
+        return chat_header::title_for("Gemma-4-E2B-IT-NPU");
+    }
+    let raw = choice
+        .strip_suffix(".gguf")
+        .unwrap_or_else(|| repo.rsplit('/').next().unwrap_or(repo));
+    chat_header::title_for(raw)
+}
+fn execution(preferred: &str, actual: &str) -> String {
+    if actual.is_empty() {
+        format!("Preferred {preferred} · Runtime pending")
+    } else if preferred.eq_ignore_ascii_case(actual) || preferred == "Auto" {
+        format!("Running on {actual}")
+    } else {
+        format!("Preferred {preferred} · Running on {actual}")
+    }
+}
+fn clean(text: &str) -> String {
+    let mut out = text.to_owned();
+    for name in ["NEXUS_API_KEY", "NEXUS_ADMIN_KEY", "USERPROFILE", "HOME"] {
+        if let Ok(value) = std::env::var(name) {
+            if value.len() > 2 {
+                out = out.replace(&value, "[private]");
+            }
+        }
+    }
+    out.lines()
+        .map(|line| {
+            let lower = line.to_ascii_lowercase();
+            if [
+                "bearer ",
+                "authorization",
+                "api_key",
+                "api-key",
+                "password",
+                "token=",
+                "private key",
+                "nx_",
+                "nxs_",
+                "sk-",
+            ]
+            .iter()
+            .any(|k| lower.contains(k))
+            {
+                "[sensitive details removed]"
+            } else {
+                line
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
 fn short(v: &str) -> String {
     v.chars().take(360).collect()
+}
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+    #[test]
+    fn switch_restores_drafts_and_turns() {
+        let mut saved = Default::default();
+        let mut a = Conversation {
+            input: "draft".into(),
+            messages: vec![
+                ("user".into(), "one".into(), None),
+                ("assistant".into(), "two".into(), Some(42.)),
+            ],
+            endings: vec![Finish::Limit],
+        };
+        a.swap(&mut saved, "a".into(), "b");
+        assert!(a.input.is_empty() && a.messages.is_empty());
+        a.input = "second".into();
+        a.swap(&mut saved, "b".into(), "a");
+        assert_eq!(a.input, "draft");
+        assert_eq!(a.messages[1].2, Some(42.));
+        assert_eq!(a.endings, [Finish::Limit]);
+        assert_eq!(saved["b"].input, "second");
+    }
+    #[test]
+    fn response_outcomes() {
+        assert_eq!(
+            finish(&json!({"finish_reason":"length"}), false),
+            Finish::Limit
+        );
+        assert_eq!(
+            finish(&json!({"tokens":512,"finish_reason":"stop"}), false),
+            Finish::Complete
+        );
+        assert_eq!(finish(&json!({"tokens":512}), false), Finish::Limit);
+        assert_eq!(
+            finish(&json!({"finish_reason":"length"}), true),
+            Finish::Stopped
+        );
+    }
+    #[test]
+    fn device_is_not_guessed() {
+        assert!(!execution("NPU", "").contains("Running"));
+        assert_eq!(execution("NPU", "NPU").matches("NPU").count(), 1);
+        assert_eq!(execution("NPU", "CPU"), "Preferred NPU · Running on CPU");
+    }
+    #[test]
+    fn notices_preserve_detail_without_credentials() {
+        let msg = format!(
+            "{}\nAuthorization: Bearer example\nlast line",
+            "x".repeat(400)
+        );
+        assert!(!clean(&msg).contains("example"));
+        assert!(clean(&msg).ends_with("last line"));
+    }
+    #[test]
+    fn catalog_titles_follow_chat() {
+        assert_eq!(
+            display_name("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it-Q4_K_M.gguf"),
+            "Gemma 4 12B  ·  Q4_K_M"
+        );
+    }
 }
 enum Discovery {
     Results(Vec<hub::Entry>),
@@ -494,8 +609,70 @@ enum Event {
     Progress(String, String, u64, bool, Instant),
     Imported(String, Result<hub::Installed, String>),
     Token(String),
-    Answer(String, Option<f64>),
+    Answer(String, Option<f64>, Finish),
     Stopped(String),
+}
+fn take_submit(events: &mut Vec<eg::Event>) -> bool {
+    let mut send = false;
+    events.retain(|e|{
+ if matches!(e,eg::Event::Key{key:eg::Key::Enter,pressed:true,modifiers,..} if modifiers.is_none()){
+ send=true;false
+ }else{true}
+ });
+    send
+}
+#[test]
+fn shift_enter_is_not_submit() {
+    let key = |modifiers| eg::Event::Key {
+        key: eg::Key::Enter,
+        physical_key: None,
+        pressed: true,
+        repeat: false,
+        modifiers,
+    };
+    let mut events = vec![key(eg::Modifiers::SHIFT)];
+    assert!(!take_submit(&mut events));
+    events.push(key(eg::Modifiers::NONE));
+    assert!(take_submit(&mut events));
+    assert_eq!(events.len(), 1);
+}
+type Messages = Vec<(String, String, Option<f64>)>;
+#[derive(PartialEq, Debug, Clone, Copy)]
+enum Finish {
+    Complete,
+    Limit,
+    Stopped,
+    Failed,
+}
+fn finish(v: &Value, stopped: bool) -> Finish {
+    if stopped {
+        Finish::Stopped
+    } else if v["finish_reason"] == "length"
+        || (v["finish_reason"].is_null() && v["tokens"].as_u64().unwrap_or(0) >= 512)
+    {
+        Finish::Limit
+    } else {
+        Finish::Complete
+    }
+}
+#[derive(Default)]
+struct Conversation {
+    messages: Messages,
+    input: String,
+    endings: Vec<Finish>,
+}
+impl Conversation {
+    fn swap(
+        &mut self,
+        other: &mut std::collections::HashMap<String, Conversation>,
+        old: String,
+        new: &str,
+    ) {
+        if old != new {
+            let next = other.remove(new).unwrap_or_default();
+            other.insert(old, std::mem::replace(self, next));
+        }
+    }
 }
 struct App {
     logo: eg::TextureHandle,
@@ -523,11 +700,13 @@ struct App {
     edit: Option<Spec>,
     trial: Option<(Arc<Slot>, String, Option<PathBuf>)>,
     selection: String,
-    messages: Vec<(String, String, Option<f64>)>,
+    conversation: Conversation,
+    sessions: std::collections::HashMap<String, Conversation>,
+    section: usize,
+    copied: Option<(&'static str, Instant)>,
     installed: Option<hub::Installed>,
     #[cfg(windows)]
     estimates: llama::Estimates,
-    input: String,
     busy: bool,
     cancel: Arc<AtomicBool>,
     samples: Arc<Mutex<Vec<Sample>>>,
@@ -573,11 +752,14 @@ impl App {
             edit: None,
             trial: None,
             selection: String::new(),
-            messages: vec![],
+            conversation: Default::default(),
+            sessions: Default::default(),
+            section: 0,
+            copied: None,
             installed: None,
             #[cfg(windows)]
             estimates: Default::default(),
-            input: String::new(),
+
             busy: false,
             cancel: Arc::new(AtomicBool::new(false)),
             samples: telemetry::monitor(),
@@ -599,7 +781,7 @@ impl App {
         let tx = self.tx.clone();
         let db = self.db.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(f(db).unwrap_or_else(|e| Event::Status(short(&format!("{e:#}")))));
+            let _ = tx.send(f(db).unwrap_or_else(|e| Event::Status(clean(&format!("{e:#}")))));
         });
     }
     fn manage(&mut self, slot: Arc<Slot>, load: bool) {
@@ -628,7 +810,15 @@ impl App {
     }
     fn hardware(&mut self, ui: &mut Ui) {
         let hist = self.samples.lock().unwrap().clone();
-        let s = hist.last().copied().unwrap_or_default();
+        let Some(s) = hist.last().copied() else {
+            panel(ui, |ui| {
+                ui.horizontal(|ui| {
+                    ui.spinner();
+                    label(ui, "Waiting for the first hardware sample…");
+                });
+            });
+            return;
+        };
         let mac = cfg!(target_os = "macos");
         let data = if mac {
             [
@@ -695,31 +885,55 @@ impl App {
                     .and_then(|d| d[data[self.chip].0]["name"].as_str().map(str::to_owned))
                     .unwrap_or_else(|| data[self.chip].0.into())
             };
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 title(ui, &name);
-                right(ui, |ui| {
-                    if !mac {
-                        for (i, id) in [(5, "Shared"), (4, "VRAM"), (3, "RAM")] {
-                            if ui.selectable_label(self.chip == i, id).clicked() {
-                                self.chip = i
-                            }
-                        }
-                    }
+                label(ui, "60 s");
+                if memory && scale > 0 {
                     label(
                         ui,
-                        if memory {
-                            format!(
-                                "{} {}",
-                                gb(scale),
-                                if capacity.is_some() { "total" } else { "peak" }
-                            )
-                        } else {
-                            "60 seconds".into()
-                        },
+                        format!(
+                            "{} {}",
+                            gb(scale),
+                            if capacity.is_some() { "total" } else { "peak" }
+                        ),
                     );
-                });
+                }
             });
-            draw_history(ui, &hist, chip, capacity, scale);
+            if !mac {
+                ui.horizontal_wrapped(|ui| {
+                    for (i, id) in [(3, "RAM"), (4, "VRAM"), (5, "NPU Shared")] {
+                        let mut b = Button::new(id).corner_radius(8);
+                        if i == chip {
+                            b = Button::new(Text::new(id).color(C::WHITE))
+                                .fill(ACC)
+                                .corner_radius(8);
+                        }
+                        if ui.add(b).clicked() {
+                            self.chip = i;
+                        }
+                    }
+                });
+            }
+            let available = |x: &Sample| match chip {
+                1 if !mac => x.gpu.is_some(),
+                2 if !mac => x.npu.is_some(),
+                4 => x.vram.is_some(),
+                5 => x.shared.is_some(),
+                _ => true,
+            };
+            if !available(&s) {
+                label(
+                    ui,
+                    if hist.iter().any(available) || s.read_failed {
+                        "Sample interrupted · retrying automatically"
+                    } else {
+                        "No counter reported by the driver · checking automatically"
+                    },
+                );
+            }
+            if hist.iter().any(available) {
+                draw_history(ui, &hist, chip, capacity, scale);
+            }
             ui.horizontal(|ui| {
                 label(ui, format!("Nexus process   {} RAM", gb(s.process)));
                 right(ui, |ui| label(ui, "Now"));
@@ -757,6 +971,7 @@ impl App {
                 if !all {
                     right(ui, |ui| {
                         if ui.button("Manage models").clicked() {
+                            self.section = 2;
                             self.tab = 2
                         }
                     });
@@ -767,7 +982,7 @@ impl App {
                 ui.vertical_centered(|ui| {
                     ui.label(
                         Text::new(if all {
-                            "Choose a model from the catalog below"
+                            "No profiles yet · Choose a model in Discover"
                         } else {
                             "No models loaded"
                         })
@@ -780,6 +995,7 @@ impl App {
                             "Load a local model or explore the catalog to get started.",
                         );
                         if primary(ui, "Browse models") {
+                            self.section = 0;
                             self.tab = 2
                         }
                     }
@@ -796,36 +1012,23 @@ impl App {
                 ui.separator();
                 ui.horizontal_wrapped(|ui| {
                     brand::show(ui, &v.path, &v.id);
-                    let display = if v.id.chars().count() > 34 {
-                        format!("{}…", v.id.chars().take(33).collect::<String>())
-                    } else {
-                        v.id.clone()
-                    };
-                    ui.label(Text::new(display).strong()).on_hover_text(&v.id);
-                    label(ui, format!("{:?}    /    {}", v.task, v.backend));
-                    if !s.actual.is_empty() && s.phase != "Unloaded" {
-                        ui.colored_label(
-                            if self.dark {
-                                MINT
-                            } else {
-                                C::from_rgb(0, 115, 93)
-                            },
-                            &s.actual,
-                        )
-                        .on_hover_text(
-                            if matches!(v.task, Task::Tensor | Task::Detect) {
-                                "OpenVINO execution devices"
-                            } else if v
-                                .path
-                                .extension()
-                                .is_some_and(|x| x.eq_ignore_ascii_case("gguf"))
-                            {
-                                "Native engine backend"
-                            } else {
-                                "OpenVINO pipeline target"
-                            },
-                        );
-                    }
+                    let width = (ui.available_width() - if all { 240. } else { 185. }).max(90.);
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(width, 38.),
+                        Layout::top_down(Align::Min),
+                        |ui| {
+                            ui.add(
+                                eg::Label::new(Text::new(chat_header::title_for(&v.id)).strong())
+                                    .truncate(),
+                            )
+                            .on_hover_text(&v.id);
+                            let device = execution(
+                                &v.backend,
+                                if s.phase == "Unloaded" { "" } else { &s.actual },
+                            );
+                            label(ui, format!("{}   ·   {}", s.phase, device));
+                        },
+                    );
                     right(ui, |ui| {
                         if slot.ready() {
                             if ui.button("Unload").clicked() {
@@ -839,8 +1042,11 @@ impl App {
                                     if !self.busy {
                                         self.tab = 1;
 
-                                        self.selection = v.id.clone();
-                                        self.messages.clear();
+                                        self.conversation.swap(
+                                            &mut self.sessions,
+                                            std::mem::replace(&mut self.selection, v.id.clone()),
+                                            &v.id,
+                                        );
                                     }
                                 } else {
                                     if matches!(v.task, Task::Detect | Task::Image) {
@@ -899,15 +1105,27 @@ impl App {
                 } else {
                     ""
                 };
-                label(
-                    ui,
-                    format!(
-                        "{}    ·    {} queued    ·    {}{:.0} ms    ·    {} requests    {}   {}",
-                        s.phase, q, speed, s.latency, s.calls, idle, validation
-                    ),
-                );
+                ui.push_id(&v.id, |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        label(ui, format!("{:?}   ·   {speed}{:.0} ms", v.task, s.latency));
+                        ui.menu_button("Details", |ui| {
+                            label(ui, format!("{q} queued   ·   {} requests", s.calls));
+                            label(ui, &idle);
+                            label(ui, validation);
+                        });
+                    });
+                });
                 if !s.error.is_empty() {
-                    ui.colored_label(ui.visuals().error_fg_color, short(&s.error));
+                    let error = clean(&s.error);
+                    ui.push_id((&v.id, "error"), |ui| {
+                        ui.colored_label(ui.visuals().error_fg_color, short(&error));
+                        ui.collapsing("Error details", |ui| {
+                            if ui.small_button("Copy details").clicked() {
+                                ui.ctx().copy_text(error.clone());
+                            }
+                            ui.add(eg::Label::new(error).wrap().selectable(true));
+                        });
+                    });
                 }
             }
         });
@@ -1029,6 +1247,9 @@ impl App {
         }
     }
     fn discover(&mut self, query: String) {
+        self.section = 0;
+        self.edit = None;
+        self.installed = None;
         self.request += 1;
         self.searching = true;
         let id = self.request;
@@ -1079,7 +1300,7 @@ impl App {
             });
             Ok(Event::Imported(
                 p.repo,
-                result.map_err(|e| short(&format!("{e:#}"))),
+                result.map_err(|e| clean(&format!("{e:#}"))),
             ))
         });
     }
@@ -1138,8 +1359,7 @@ impl App {
                             ui.spacing_mut().item_spacing.y = 3.;
                             ui.add(
                                 eg::Label::new(
-                                    Text::new(r.repo.rsplit('/').next().unwrap_or(&r.repo))
-                                        .strong(),
+                                    Text::new(display_name(&r.repo, &r.choice)).strong(),
                                 )
                                 .truncate(),
                             )
@@ -1156,10 +1376,16 @@ impl App {
                     );
                     right(ui, |ui| {
                         if let Some(slot) = saved {
+                            if ui
+                                .small_button(format!("Profiles · {}", profiles.len()))
+                                .clicked()
+                            {
+                                self.section = 2;
+                            }
                             if profiles.iter().any(|s| s.ready()) {
                                 label(ui, "Loaded");
                             } else if profiles.len() > 1 {
-                                label(ui, format!("{} saved profiles", profiles.len()));
+                                label(ui, "Choose profile");
                             } else if slot.status.lock().unwrap().phase == "Loading" {
                                 ui.spinner();
                             } else if primary(ui, "Load") {
@@ -1210,10 +1436,12 @@ impl App {
                 }
             });
             if previous != self.device {
+                self.edit = None;
+                self.installed = None;
                 self.request += 1;
                 self.searching = false;
                 self.results = None;
-                if !self.search.trim().is_empty() {
+                if self.section == 0 && !self.search.trim().is_empty() {
                     self.discover(self.search.trim().to_owned());
                 }
                 self.category = hub::Category::All;
@@ -1224,13 +1452,39 @@ impl App {
                 Device::Npu => "OpenVINO and ONNX models • Auto uses Intel NPU when supported, otherwise CPU.",
             });
         }
-        self.downloaded_models(ui);
+        ui.horizontal_wrapped(|ui| {
+            for (id, name) in ["Discover", "Downloaded", "Profiles"].iter().enumerate() {
+                if ui.selectable_value(&mut self.section, id, *name).clicked() {
+                    self.edit = None;
+                    self.installed = None;
+                }
+            }
+        });
+        if self.section == 1 {
+            self.downloaded_models(ui);
+            return;
+        }
+
         if let Some(mut spec) = self.edit.take() {
             let mut keep = true;
             panel(ui, |ui| {
-                title(ui, "Model settings");
-                label(ui, spec.path.display().to_string());
                 ui.horizontal_wrapped(|ui| {
+                    brand::show(ui, &spec.path, &spec.id);
+                    title(ui, &chat_header::title_for(&spec.id));
+                });
+                ui.collapsing("File location", |ui| {
+                    let path = spec.path.display().to_string();
+                    if ui.small_button("Copy path").clicked() {
+                        ui.ctx().copy_text(path.clone());
+                    }
+                    ui.add(eg::Label::new(path).wrap().selectable(true));
+                });
+                #[cfg(windows)]
+                let mut allowed = true;
+                #[cfg(not(windows))]
+                let allowed = true;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label("Profile name");
                     ui.add(eg::TextEdit::singleline(&mut spec.id).desired_width(210.));
                     if !cfg!(windows) || !spec.gguf() {
                         eg::ComboBox::from_id_salt("task")
@@ -1248,6 +1502,7 @@ impl App {
                                 }
                             });
                     }
+                    ui.label("Unload after inactivity");
                     eg::ComboBox::from_id_salt("idle")
                         .selected_text(if spec.idle == 0 {
                             "Keep loaded".into()
@@ -1305,11 +1560,39 @@ impl App {
                             format!("Model limit {} tokens  •  Auto", limit.unwrap_or(0)),
                         );
                     });
-                    label(ui, self.estimates.get(&spec));
+                    let estimate = self.estimates.get(&spec);
+                    allowed = limit.is_some() && estimate.starts_with("Estimated VRAM");
+                    label(
+                        ui,
+                        if allowed {
+                            "Within 10 GB VRAM budget"
+                        } else if estimate.contains("exceeds") {
+                            "Over 10 GB VRAM budget"
+                        } else if estimate.starts_with("Estimating") {
+                            "Checking 10 GB VRAM budget…"
+                        } else {
+                            "Unable to verify 10 GB VRAM budget"
+                        },
+                    );
+                    label(ui, &estimate);
+                    if estimate.contains("exceeds") {
+                        if let Some(lower) = llama::lengths(limit.unwrap_or(0))
+                            .into_iter()
+                            .rev()
+                            .find(|&v| v < spec.window() && v <= 8192)
+                        {
+                            if ui.button(format!("Try {lower} tokens")).clicked() {
+                                spec.context = Some(lower);
+                            }
+                        }
+                    }
                     label(ui,"File-backed weights use RAM as needed. Actual usage varies with the conversation.");
                 }
                 ui.horizontal(|ui| {
-                    if primary(ui, "Save model") {
+                    if ui
+                        .add_enabled_ui(allowed, |ui| primary(ui, "Save model"))
+                        .inner
+                    {
                         match self.db.save(spec.clone(), self.installed.as_ref()) {
                             Ok(_) => {
                                 self.device = hub::Device::for_path(&spec.path);
@@ -1324,6 +1607,7 @@ impl App {
                                     self.audio.output.clear();
                                     self.tab = 4;
                                 }
+                                self.section = 2;
                                 self.notice = "Saved to library".into()
                             }
                             Err(e) => self.notice = e.to_string(),
@@ -1340,25 +1624,43 @@ impl App {
                 self.installed = None;
             }
         }
-        if self.db.list().iter().any(|s| {
-            self.device
-                .matches(hub::Device::for_path(&s.spec.lock().unwrap().path))
-        }) {
+        if self.section == 2 {
             self.list(ui, true);
+            return;
         }
         panel(ui, |ui| {
             title(ui, "Discover");
             ui.horizontal(|ui| {
-                let field = ui.add(
+                let (rect, _) = ui.allocate_exact_size(Vec2::splat(20.), eg::Sense::hover());
+                let pen = Stroke::new(1.6_f32, ui.visuals().text_color());
+                ui.painter()
+                    .circle_stroke(rect.center() - eg::vec2(2., 2.), 6., pen);
+                ui.painter()
+                    .line_segment([rect.center() + eg::vec2(2., 2.), rect.right_bottom()], pen);
+                let field = ui.add_sized(
+                    [ui.available_width() - 150., 32.],
                     eg::TextEdit::singleline(&mut self.search)
+                        .margin(6)
                         .hint_text("Search the Nexus catalog")
                         .desired_width(ui.available_width() - 185.),
+                );
+                ui.painter().rect_stroke(
+                    field.rect,
+                    5,
+                    Stroke::new(
+                        1_f32,
+                        if field.has_focus() {
+                            ACC
+                        } else {
+                            ui.visuals().widgets.noninteractive.bg_stroke.color
+                        },
+                    ),
+                    eg::StrokeKind::Outside,
                 );
                 if ui.button("Search").clicked()
                     || (field.lost_focus() && ui.input(|i| i.key_pressed(eg::Key::Enter)))
                 {
                     let q = self.search.trim().to_owned();
-                    self.category = hub::Category::All;
                     if q.is_empty() {
                         self.request += 1;
                         self.searching = false;
@@ -1369,13 +1671,12 @@ impl App {
                         self.discover(q);
                     }
                 }
-                if ui.button("Catalog").clicked() {
+                if ui.button("Clear").clicked() {
                     self.request += 1;
                     self.searching = false;
                     self.package = None;
                     self.notice.clear();
                     self.results = None;
-                    self.category = hub::Category::All;
                     self.search.clear();
                 }
             });
@@ -1414,21 +1715,25 @@ impl App {
                         };
                         format!("{}    •    {}", hub::variant(f), size)
                     };
-                    label(ui, format!("Choose a file   /   {} options", options.len()));
-                    eg::ComboBox::from_id_salt("model-variant")
-                        .width(ui.available_width().min(440.))
-                        .height(260.)
-                        .selected_text(option_title(&self.selected_file))
-                        .show_ui(ui, |ui| {
-                            for f in options {
-                                ui.selectable_value(
-                                    &mut self.selected_file,
-                                    f.clone(),
-                                    option_title(f),
-                                )
-                                .on_hover_text(f);
-                            }
-                        });
+                    if options.len() > 1 {
+                        label(ui, format!("Choose a file   /   {} options", options.len()));
+                        eg::ComboBox::from_id_salt("model-variant")
+                            .width(ui.available_width().min(440.))
+                            .height(260.)
+                            .selected_text(option_title(&self.selected_file))
+                            .show_ui(ui, |ui| {
+                                for f in options {
+                                    ui.selectable_value(
+                                        &mut self.selected_file,
+                                        f.clone(),
+                                        option_title(f),
+                                    )
+                                    .on_hover_text(f);
+                                }
+                            });
+                    } else {
+                        ui.strong(option_title(&self.selected_file));
+                    }
                     let f = &self.selected_file;
                     ui.add(
                         eg::Label::new(Text::new(f).size(12.))
@@ -1440,7 +1745,12 @@ impl App {
                     }
                     if self.downloads.iter().any(|d| d.repo == pkg.repo) {
                         label(ui, "Download in progress");
-                    } else if primary(ui, "Download selected file") {
+                    } else if primary(
+                        ui,
+                        &pkg.size(f)
+                            .map(|n| format!("Download · {:.2} GB", n as f64 / 1e9))
+                            .unwrap_or_else(|| "Download".into()),
+                    ) {
                         self.install_package(pkg.clone(), f.clone());
                         keep = false
                     }
@@ -1467,6 +1777,13 @@ impl App {
                 .filter(|e| self.device.matches(e.device))
                 .collect();
             ui.horizontal_wrapped(|ui| {
+                if self.category == hub::Category::All
+                    && entries
+                        .first()
+                        .is_some_and(|first| entries.iter().all(|e| e.category == first.category))
+                {
+                    return;
+                }
                 for category in hub::FILTERS {
                     let count = entries
                         .iter()
@@ -1500,25 +1817,44 @@ impl App {
                     brand::show(ui, Path::new(""), id);
                     ui.vertical(|ui| {
                         ui.set_max_width((ui.available_width() - 130.).max(200.));
-                        ui.strong(id);
-                        if entry.category == hub::Category::Video {
-                            label(
-                                ui,
-                                format!(
-                                    "Video  /  {}  /  Hugging Face only • No local inference",
-                                    entry.description
-                                ),
-                            );
-                        } else if entry
-                            .description
-                            .starts_with(&format!("{:?}", entry.category))
-                        {
-                            label(ui, &entry.description);
+                        ui.strong(display_name(id, &entry.choice)).on_hover_text(id);
+                        let size = entry.size;
+                        if entry.vram_mib > 0 {
+                            let memory = format!("{:.2} GiB at 8K", entry.vram_mib as f64 / 1024.);
+                            let file = size
+                                .map(|n| format!("Download {:.2} GB", n as f64 / 1e9))
+                                .unwrap_or_else(|| "Download size unknown".into());
+                            label(ui, format!("{file}   ·   VRAM ≈{memory}"));
                         } else {
-                            label(
-                                ui,
-                                format!("{:?}  /  {}", entry.category, entry.description),
-                            );
+                            if let Some(n) = size {
+                                label(
+                                    ui,
+                                    if n < 1_000_000_000 {
+                                        format!("Download {:.1} MB", n as f64 / 1e6)
+                                    } else {
+                                        format!("Download {:.2} GB", n as f64 / 1e9)
+                                    },
+                                );
+                            }
+                            if entry.category == hub::Category::Video {
+                                label(
+                                    ui,
+                                    format!(
+                                        "Video  /  {}  /  Hugging Face only • No local inference",
+                                        entry.description
+                                    ),
+                                );
+                            } else if entry
+                                .description
+                                .starts_with(&format!("{:?}", entry.category))
+                            {
+                                label(ui, &entry.description);
+                            } else {
+                                label(
+                                    ui,
+                                    format!("{:?}  /  {}", entry.category, entry.description),
+                                );
+                            }
                         }
                     });
                     right(ui, |ui| {
@@ -1572,8 +1908,38 @@ impl App {
         let Some(first) = options.first() else {
             panel(ui, |u| {
                 title(u, "Choose a chat model");
-                label(u, "Load a chat model from your library first.");
-                if primary(u, "Open models") {
+                for slot in self.db.list() {
+                    let spec = slot.spec.lock().unwrap().clone();
+                    if spec.task != Task::Chat {
+                        continue;
+                    }
+                    u.horizontal_wrapped(|u| {
+                        u.label(chat_header::title_for(&spec.id));
+                        let loading = slot.status.lock().unwrap().phase == "Loading";
+                        if u.add_enabled(
+                            !loading && !self.busy,
+                            Button::new(if loading { "Loading…" } else { "Load & chat" }),
+                        )
+                        .clicked()
+                        {
+                            self.conversation.swap(
+                                &mut self.sessions,
+                                std::mem::replace(&mut self.selection, spec.id.clone()),
+                                &spec.id,
+                            );
+                            self.manage(slot, true);
+                        }
+                    });
+                }
+                if primary(u, "Browse chat models") {
+                    self.section = 0;
+                    self.category = hub::Category::Chat;
+                    self.search.clear();
+                    self.results = None;
+                    self.package = None;
+                    self.edit = None;
+                    self.request += 1;
+                    self.searching = false;
                     self.tab = 2
                 }
             });
@@ -1584,12 +1950,12 @@ impl App {
             self.selection = first.spec.id.clone();
         }
         let reset = chat_header::show(ui, &options, &mut self.selection, self.busy);
-        if reset || self.selection != old {
-            self.messages.clear();
-        }
+        self.conversation
+            .swap(&mut self.sessions, old, &self.selection);
         if reset {
-            self.input.clear();
+            self.conversation = Default::default();
         }
+        let mut resume = false;
         panel(ui, |ui| {
             let height = (ui.ctx().screen_rect().height() - 376.).max(145.);
             eg::ScrollArea::vertical()
@@ -1598,7 +1964,7 @@ impl App {
                 .max_height(height)
                 .show(ui, |ui| {
                     ui.set_min_height(height);
-                    if self.messages.is_empty() {
+                    if self.conversation.messages.is_empty() {
                         ui.add_space(height * 0.28);
                         ui.vertical_centered(|ui| {
                             title(ui, "Start a conversation");
@@ -1607,60 +1973,124 @@ impl App {
                             }
                         });
                     }
-                    for (role, text, rate) in &self.messages {
-                        ui.add_space(9.);
-                        ui.label(
-                            Text::new(if role == "user" { "You" } else { "Nexus" })
-                                .color(if role == "user" {
-                                    ui.visuals().text_color()
-                                } else if self.dark {
-                                    MINT
-                                } else {
-                                    ACC
-                                })
-                                .strong(),
-                        );
-                        ui.add(eg::Label::new(text).wrap().selectable(true));
-                        if role == "assistant" {
-                            label(
-                                ui,
-                                rate.map_or_else(
-                                    || "— tok/s".to_owned(),
-                                    |v| format!("{v:.2} tok/s"),
-                                ),
-                            );
-                        }
-                        ui.add_space(12.);
+                    for (i, (role, text, rate)) in self.conversation.messages.iter().enumerate() {
+                        ui.push_id(i, |ui| {
+                            ui.set_max_width(ui.available_width().min(760.));
+                            if role == "user" {
+                                Frame::new()
+                                    .fill(ui.visuals().faint_bg_color)
+                                    .inner_margin(12)
+                                    .corner_radius(10)
+                                    .show(ui, |ui| {
+                                        ui.strong("You");
+                                        ui.add(eg::Label::new(text).wrap().selectable(true));
+                                    });
+                            } else {
+                                ui.strong("Nexus");
+                                for (j, part) in text.split("```").enumerate() {
+                                    if j % 2 == 0 {
+                                        ui.add(eg::Label::new(part.trim()).wrap().selectable(true));
+                                    } else {
+                                        eg::ScrollArea::horizontal().id_salt(j).show(ui, |ui| {
+                                            ui.add(
+                                                eg::Label::new(
+                                                    Text::new(part.trim_end()).monospace(),
+                                                )
+                                                .extend()
+                                                .selectable(true),
+                                            );
+                                        });
+                                    }
+                                }
+                                ui.horizontal_wrapped(|ui| {
+                                    label(
+                                        ui,
+                                        rate.map_or_else(
+                                            || "— tok/s".into(),
+                                            |v| format!("{v:.2} tok/s"),
+                                        ),
+                                    );
+                                    if ui.small_button("Copy").clicked() {
+                                        ui.ctx().copy_text(text.clone());
+                                    }
+                                    match self.conversation.endings.get(i / 2) {
+                                        Some(Finish::Stopped) => label(ui, "Stopped"),
+                                        Some(Finish::Failed) => label(ui, "Request failed"),
+                                        Some(Finish::Limit) => {
+                                            label(ui, "Response limit reached");
+                                            if !self.busy
+                                                && i + 1 == self.conversation.messages.len()
+                                                && ui.button("Continue").clicked()
+                                            {
+                                                resume = true;
+                                            }
+                                        }
+                                        _ => (),
+                                    }
+                                });
+                            }
+                            ui.add_space(10.);
+                        });
                     }
                 });
         });
         ui.horizontal(|ui| {
-            let input = ui.add_enabled(
-                !self.busy,
-                eg::TextEdit::singleline(&mut self.input)
-                    .desired_width((ui.available_width() - 95.).max(150.))
-                    .hint_text("Message this model…")
-                    .margin(10),
-            );
+            let id = ui.make_persistent_id(("composer", &self.selection));
+            let enter = !self.busy
+                && ui.memory(|m| m.has_focus(id))
+                && ui.input_mut(|i| take_submit(&mut i.events));
+            let width = (ui.available_width() - 95.).max(150.);
+            let input = eg::ScrollArea::vertical()
+                .id_salt(id.with("scroll"))
+                .max_height(136.)
+                .max_width(width)
+                .show(ui, |ui| {
+                    ui.add_enabled(
+                        !self.busy,
+                        eg::TextEdit::multiline(&mut self.conversation.input)
+                            .id(id)
+                            .desired_rows(1)
+                            .return_key(eg::KeyboardShortcut::new(
+                                eg::Modifiers::SHIFT,
+                                eg::Key::Enter,
+                            ))
+                            .desired_width(width - 22.)
+                            .hint_text("Message this model…   Shift+Enter for a new line")
+                            .margin(10),
+                    )
+                })
+                .inner;
             if self.busy {
                 if ui.button("Stop").clicked() {
                     self.cancel.store(true, Ordering::SeqCst)
                 }
-            } else if (primary(ui, "Send")
-                || input.lost_focus() && ui.input(|i| i.key_pressed(eg::Key::Enter)))
-                && !self.input.trim().is_empty()
-            {
+            } else {
+                let valid = !self.conversation.input.trim().is_empty();
+                let send = ui.add_enabled_ui(valid, |ui| primary(ui, "Send")).inner;
+                if !resume && !(valid && (send || enter)) {
+                    return;
+                }
                 let Ok(slot) = self.db.get(&self.selection) else {
                     return;
                 };
-                self.messages
-                    .push(("user".into(), std::mem::take(&mut self.input), None));
+                self.conversation.messages.push((
+                    "user".into(),
+                    if resume {
+                        "Continue the previous response from where it ended, without repeating it."
+                            .into()
+                    } else {
+                        std::mem::take(&mut self.conversation.input)
+                    },
+                    None,
+                ));
                 let history = self
+                    .conversation
                     .messages
                     .iter()
                     .map(|(role, text, _)| json!({"role":role,"content":text}))
                     .collect::<Vec<_>>();
-                self.messages
+                self.conversation
+                    .messages
                     .push(("assistant".into(), String::new(), None));
                 self.busy = true;
                 self.cancel.store(false, Ordering::SeqCst);
@@ -1672,7 +2102,7 @@ impl App {
                     let emit = |s: &str| {
                         !stop.load(Ordering::SeqCst) && tx.send(Event::Token(s.into())).is_ok()
                     };
-                    let out = db.infer(&slot, json!({"messages":history,"max_tokens":128}), emit);
+                    let out = db.infer(&slot, json!({"messages":history,"max_tokens":512}), emit);
                     let rate = out
                         .as_ref()
                         .ok()
@@ -1684,11 +2114,19 @@ impl App {
                             })
                         })
                         .filter(|n| n.is_finite() && *n > 0.);
+                    let end = if stop.load(Ordering::SeqCst) {
+                        Finish::Stopped
+                    } else {
+                        out.as_ref()
+                            .map(|v| finish(v, false))
+                            .unwrap_or(Finish::Failed)
+                    };
                     let answer = match out {
                         Ok(v) => v["text"].as_str().unwrap_or_default().into(),
-                        Err(e) => short(&e.to_string()),
+                        Err(_) if end == Finish::Stopped => String::new(),
+                        Err(e) => clean(&e.to_string()),
                     };
-                    let _ = tx.send(Event::Answer(answer, rate));
+                    let _ = tx.send(Event::Answer(answer, rate, end));
                 });
                 input.request_focus();
             }
@@ -1749,6 +2187,32 @@ impl App {
                     }
                 });
             });
+            let auth = if !self.config.keys.user.is_empty() {
+                "Key required"
+            } else {
+                match access::List::read(&self.db.home) {
+                    Ok(l) if !l.protected => "No key",
+                    Ok(_) => "Key required",
+                    Err(_) => "Key status unavailable",
+                }
+            };
+            label(
+                ui,
+                format!(
+                    "{} · Local · Port {} · {auth}",
+                    if self.online {
+                        "Online"
+                    } else if self.stop.is_some() {
+                        "Starting"
+                    } else {
+                        "Offline"
+                    },
+                    self.config.port
+                ),
+            );
+            if self.lan {
+                label(ui, format!("LAN · https://{} · Key required", self.addr));
+            }
             ui.add_enabled_ui(self.stop.is_none(), |ui| {
                 ui.horizontal(|ui| {
                     ui.label("Port");
@@ -1768,10 +2232,17 @@ impl App {
                 ),
             ] {
                 ui.horizontal_wrapped(|ui| {
-                    ui.strong(label_text);
+                    ui.add_sized([80., 24.], eg::Label::new(Text::new(label_text).strong()));
                     ui.monospace(&url);
                     right(ui, |ui| {
-                        if ui.small_button("Copy").clicked() {
+                        let copied = self.copied.is_some_and(|(id, t)| {
+                            id == label_text && t.elapsed() < Duration::from_secs(2)
+                        });
+                        if ui
+                            .small_button(if copied { "Copied" } else { "Copy" })
+                            .clicked()
+                        {
+                            self.copied = Some((label_text, Instant::now()));
                             ui.ctx().copy_text(url)
                         }
                     });
@@ -1783,17 +2254,38 @@ impl App {
             label(ui, "Connect a trusted MCP client over stdio. The client starts a separate Nexus process and loads models on demand.");
             ui.horizontal_wrapped(|ui| {
                 ui.monospace("nexus mcp");
-                if ui.button("Copy MCP config").clicked() {
+                if ui
+                    .button(
+                        if self.copied.is_some_and(|(id, t)| {
+                            id == "MCP" && t.elapsed() < Duration::from_secs(2)
+                        }) {
+                            "Copied"
+                        } else {
+                            "Copy MCP config"
+                        },
+                    )
+                    .clicked()
+                {
                     match mcp::config() {
                         Ok(config) => {
                             ui.ctx().copy_text(config);
-                            self.notice = "MCP configuration copied".into();
+                            self.copied = Some(("MCP", Instant::now()));
                         }
                         Err(err) => self.notice = err.to_string(),
                     }
                 }
             });
-            label(ui, "Tools   /   list_models   ·   chat   ·   embed   ·   transcribe   ·   speech   ·   detect   ·   generate_image   ·   visual_chat   ·   infer");
+            ui.collapsing("9 tools", |ui| {
+                for row in [
+                    "Models   ·   list_models",
+                    "Text   ·   chat, embed",
+                    "Audio   ·   transcribe, speech",
+                    "Images   ·   detect, generate_image, visual_chat",
+                    "Tensors   ·   infer",
+                ] {
+                    ui.monospace(row);
+                }
+            });
         });
         panel(ui, |ui| {
             self.access.show(ui, &self.db.home, &self.config.keys);
@@ -1881,16 +2373,18 @@ impl eframe::App for App {
 
                     self.notice = "Download complete. Review settings and save.".into();
                     self.device = hub::Device::for_path(&s.spec().path);
+                    self.section = 2;
                     self.edit = Some(s.spec().clone());
                     self.installed = Some(s);
                 }
                 Event::Token(chunk) => {
-                    if let Some((_, s, _)) = self.messages.last_mut() {
+                    if let Some((_, s, _)) = self.conversation.messages.last_mut() {
                         s.push_str(&chunk)
                     }
                 }
-                Event::Answer(text, rate) => {
-                    if let Some((_, s, value)) = self.messages.last_mut() {
+                Event::Answer(text, rate, end) => {
+                    self.conversation.endings.push(end);
+                    if let Some((_, s, value)) = self.conversation.messages.last_mut() {
                         *value = rate;
                         if s.is_empty() {
                             *s = text
@@ -1906,9 +2400,7 @@ impl eframe::App for App {
             }
         }
         self.leave_audio();
-        if self.tab != 3 {
-            self.access.fresh = None;
-        }
+        self.access.confirm(ctx);
         let bg = if self.dark {
             C::from_rgb(17, 20, 29)
         } else {
@@ -2023,6 +2515,21 @@ impl eframe::App for App {
                         eg::FontId::proportional(15.),
                         ink,
                     );
+                    if i == 3 {
+                        pen.text(
+                            rect.right_center() - eg::vec2(6., 0.),
+                            eg::Align2::RIGHT_CENTER,
+                            if self.online {
+                                "Online"
+                            } else if self.stop.is_some() {
+                                "Starting"
+                            } else {
+                                "Offline"
+                            },
+                            eg::FontId::proportional(12.),
+                            if self.online { MINT } else { SOFT },
+                        );
+                    }
                     if click
                         .on_hover_cursor(eg::CursorIcon::PointingHand)
                         .clicked()
@@ -2048,15 +2555,6 @@ impl eframe::App for App {
                             eg::Visuals::light()
                         });
                     }
-                    ui.add_space(10.);
-                    ui.label(
-                        Text::new(if self.online {
-                            "●  Server online"
-                        } else {
-                            "○  Server offline"
-                        })
-                        .color(if self.online { MINT } else { SOFT }),
-                    );
                 });
             });
         eg::CentralPanel::default()
@@ -2066,18 +2564,6 @@ impl eframe::App for App {
                     ui.vertical(|ui| {
                         label(ui, "LOCAL WORKSPACE");
                         ui.label(Text::new(TABS[self.tab]).strong().size(28.));
-                    });
-                    right(ui, |ui| {
-                        if ui
-                            .button(if self.online {
-                                "Server online"
-                            } else {
-                                "Server settings"
-                            })
-                            .clicked()
-                        {
-                            self.tab = 3
-                        }
                     });
                 });
                 ui.add_space(12.);
@@ -2094,12 +2580,59 @@ impl eframe::App for App {
                         });
                 }
                 if !self.notice.is_empty() && !(self.tab == 1 && self.notice == "Model ready") {
-                    ui.horizontal_wrapped(|ui| {
-                        if ui.small_button("Dismiss").clicked() {
-                            self.notice.clear()
-                        }
-                        ui.add(eg::Label::new(short(&self.notice)).selectable(true).wrap());
+                    let note = clean(&self.notice);
+                    let ok = matches!(
+                        note.as_str(),
+                        "Model ready"
+                            | "Saved to library"
+                            | "Model unloaded"
+                            | "Server started"
+                            | "Server stopped"
+                    ) || note.ends_with("search results");
+                    let t = ctx.data_mut(|d| {
+                        *d.get_temp_mut_or_insert_with(eg::Id::new(("notice", &note)), Instant::now)
                     });
+                    if ok && t.elapsed() > Duration::from_secs(4) {
+                        self.notice.clear();
+                        ctx.data_mut(|d| d.remove::<Instant>(eg::Id::new(("notice", &note))));
+                    } else {
+                        eg::Area::new("notification".into())
+                            .order(eg::Order::Foreground)
+                            .anchor(eg::Align2::RIGHT_TOP, [-18., 12.])
+                            .show(ctx, |ui| {
+                                Frame::popup(ui.style()).show(ui, |ui| {
+                                    ui.set_width(345.);
+                                    ui.horizontal(|ui| {
+                                        ui.add_sized(
+                                            [256., 24.],
+                                            eg::Label::new(note.lines().next().unwrap_or("Notice"))
+                                                .truncate(),
+                                        )
+                                        .on_hover_text(short(&note));
+                                        if ui.small_button("Dismiss").clicked() {
+                                            self.notice.clear();
+                                        }
+                                    });
+                                    if !ok {
+                                        ui.collapsing("Details", |ui| {
+                                            if ui.small_button("Copy details").clicked() {
+                                                ui.ctx().copy_text(note.clone());
+                                            }
+                                            eg::ScrollArea::vertical().max_height(210.).show(
+                                                ui,
+                                                |ui| {
+                                                    ui.add(
+                                                        eg::Label::new(&note)
+                                                            .selectable(true)
+                                                            .wrap(),
+                                                    );
+                                                },
+                                            );
+                                        });
+                                    }
+                                });
+                            });
+                    }
                 }
                 eg::ScrollArea::vertical()
                     .id_salt(self.tab)
