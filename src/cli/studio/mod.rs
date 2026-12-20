@@ -15,6 +15,8 @@ use std::{
 mod api;
 mod hub;
 mod manager;
+#[cfg(any(target_os = "macos", test))]
+mod metal;
 mod runtime;
 mod telemetry;
 mod ui;
@@ -69,7 +71,10 @@ pub fn matches() -> bool {
             });
             match key {
                 "--task" | "--id" | "--input" => true,
-                "--backend" => matches!(value.to_ascii_lowercase().as_str(), "npu" | "hybrid"),
+                "--backend" => {
+                    matches!(value.to_ascii_lowercase().as_str(), "npu" | "hybrid")
+                        || (cfg!(target_os = "macos") && value.eq_ignore_ascii_case("metal"))
+                }
                 "--model" | "-m" => {
                     Path::new(value).is_dir()
                         || value.to_ascii_lowercase().ends_with(".onnx")
