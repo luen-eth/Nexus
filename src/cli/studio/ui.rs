@@ -265,9 +265,129 @@ fn draw_history(ui: &mut Ui, hist: &[Sample], chip: usize, capacity: Option<u64>
     }
 }
 
+// A single click target owns the entire card, including the text and percentage.
+fn metric_cards(
+    ui: &mut Ui,
+    data: &[(&str, Option<f32>, String); 3],
+    chip: &mut usize,
+    dark: bool,
+) {
+    ui.columns(3, |cols| {
+        for (i, col) in cols.iter_mut().enumerate() {
+            let (name, value, detail) = &data[i];
+            let (rect, _) =
+                col.allocate_exact_size(Vec2::new(col.available_width(), 84.), eg::Sense::hover());
+            let response = col
+                .interact(rect, ui_metric_id(col, i), eg::Sense::click())
+                .on_hover_cursor(eg::CursorIcon::PointingHand);
+            if response.clicked() {
+                *chip = i;
+                col.ctx().request_repaint();
+            }
+            let selected = *chip == i;
+            response.widget_info(|| {
+                eg::WidgetInfo::selected(eg::WidgetType::SelectableLabel, true, selected, *name)
+            });
+            let fill = match (selected, dark) {
+                (true, true) => C::from_rgb(46, 42, 82),
+                (true, false) => C::from_rgb(235, 233, 255),
+                (false, true) => C::from_rgb(28, 32, 45),
+                _ => C::WHITE,
+            };
+            let border = if selected || response.hovered() || response.has_focus() {
+                ACC
+            } else {
+                col.visuals().widgets.noninteractive.bg_stroke.color
+            };
+            let pen = col.painter().with_clip_rect(rect);
+            pen.rect(
+                rect,
+                13,
+                fill,
+                Stroke::new(if selected { 1.5_f32 } else { 1.0_f32 }, border),
+                eg::StrokeKind::Inside,
+            );
+            let inset = rect.shrink(15.);
+            let (number, color) = usage(*value, dark);
+            pen.text(
+                inset.left_top() + eg::vec2(0., 14.),
+                eg::Align2::LEFT_CENTER,
+                *name,
+                eg::FontId::proportional(14.),
+                col.visuals().strong_text_color(),
+            );
+            pen.text(
+                inset.right_top() + eg::vec2(0., 14.),
+                eg::Align2::RIGHT_CENTER,
+                number,
+                eg::FontId::proportional(23.),
+                color,
+            );
+            pen.text(
+                inset.left_bottom(),
+                eg::Align2::LEFT_BOTTOM,
+                detail,
+                eg::FontId::proportional(13.),
+                if dark { SOFT } else { C::from_rgb(84, 95, 122) },
+            );
+        }
+    });
+}
+fn ui_metric_id(col: &Ui, i: usize) -> eg::Id {
+    col.make_persistent_id(("hardware-card", i))
+}
+
 #[cfg(test)]
 mod history_tests {
     use super::*;
+    #[test]
+    fn full_card_clicks_switch_history_and_stay_selected() {
+        let ctx = eg::Context::default();
+        let mut chip = 5;
+        let data = [
+            ("CPU", Some(24.), "RAM".into()),
+            ("GPU", Some(4.), "VRAM".into()),
+            ("NPU", Some(0.), "Shared".into()),
+        ];
+        let mut frame = |events| {
+            let input = eg::RawInput {
+                screen_rect: Some(eg::Rect::from_min_size(
+                    eg::Pos2::ZERO,
+                    eg::vec2(920., 140.),
+                )),
+                events,
+                ..Default::default()
+            };
+            let _ = ctx.run(input, |ctx| {
+                eg::CentralPanel::default()
+                    .show(ctx, |ui| metric_cards(ui, &data, &mut chip, false));
+            });
+            chip
+        };
+        frame(vec![]);
+        for (expected, x, y) in [
+            (0, 30., 34.),
+            (1, 580., 38.),
+            (2, 660., 71.),
+            (1, 440., 54.),
+            (0, 275., 34.),
+        ] {
+            let pos = eg::pos2(x, y);
+            for pressed in [true, false] {
+                frame(vec![
+                    eg::Event::PointerMoved(pos),
+                    eg::Event::PointerButton {
+                        pos,
+                        button: eg::PointerButton::Primary,
+                        pressed,
+                        modifiers: eg::Modifiers::NONE,
+                    },
+                ]);
+            }
+            assert_eq!(frame(vec![]), expected);
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     #[ignore = "Requires a Windows GPU with dedicated VRAM and active PDH counters"]
@@ -530,54 +650,7 @@ impl App {
                 ),
             ]
         };
-        ui.columns(3, |columns| {
-            for (i, col) in columns.iter_mut().enumerate() {
-                let selected = self.chip == i;
-                let (id, v, detail) = &data[i];
-                let fill = if selected {
-                    if self.dark {
-                        C::from_rgb(46, 42, 82)
-                    } else {
-                        C::from_rgb(235, 233, 255)
-                    }
-                } else if self.dark {
-                    C::from_rgb(28, 32, 45)
-                } else {
-                    C::WHITE
-                };
-                let r = Frame::new()
-                    .corner_radius(13)
-                    .fill(fill)
-                    .stroke(Stroke::new(
-                        1.0_f32,
-                        if selected {
-                            ACC
-                        } else {
-                            col.visuals().widgets.noninteractive.bg_stroke.color
-                        },
-                    ))
-                    .inner_margin(15)
-                    .show(col, |u| {
-                        u.set_min_width(u.available_width());
-                        u.horizontal(|u| {
-                            u.strong(*id);
-                            right(u, |u| {
-                                let (number, color) = usage(*v, self.dark);
-                                u.label(Text::new(number).size(23.).strong().color(color));
-                            });
-                        });
-                        label(u, detail);
-                    })
-                    .response;
-                if col
-                    .interact(r.rect, col.id().with("metric"), eg::Sense::click())
-                    .on_hover_cursor(eg::CursorIcon::PointingHand)
-                    .clicked()
-                {
-                    self.chip = i
-                }
-            }
-        });
+        metric_cards(ui, &data, &mut self.chip, self.dark);
         ui.add_space(8.);
         panel(ui, |ui| {
             let chip = self.chip;
