@@ -1,0 +1,1305 @@
+use super::*;
+use super::{manager::TASKS, telemetry::Sample};
+use base64::{engine::general_purpose::STANDARD, Engine as _};
+use eframe::egui::{
+    self as eg, Align, Button, Color32 as C, Frame, Layout, RichText as Text, Stroke, Ui, Vec2,
+};
+use std::sync::{atomic::Ordering, mpsc};
+
+const ACC: C = C::from_rgb(96, 82, 225);
+const MINT: C = C::from_rgb(62, 206, 171);
+const NAV: C = C::from_rgb(19, 23, 43);
+const SOFT: C = C::from_rgb(172, 181, 210);
+const TABS: [&str; 4] = ["Dashboard", "Chat", "Models", "Server"];
+fn label(ui: &mut Ui, value: impl Into<String>) {
+    ui.label(
+        Text::new(value.into())
+            .size(13.)
+            .color(if ui.visuals().dark_mode {
+                SOFT
+            } else {
+                C::from_rgb(84, 95, 122)
+            }),
+    );
+}
+fn primary(ui: &mut Ui, name: &str) -> bool {
+    ui.add(
+        Button::new(Text::new(name).color(C::WHITE).strong())
+            .fill(ACC)
+            .corner_radius(8),
+    )
+    .clicked()
+}
+fn panel(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
+    let dark = ui.visuals().dark_mode;
+    Frame::new()
+        .fill(if dark {
+            C::from_rgb(28, 32, 45)
+        } else {
+            C::WHITE
+        })
+        .stroke(Stroke::new(
+            1.0_f32,
+            if dark {
+                C::from_rgb(50, 55, 74)
+            } else {
+                C::from_rgb(224, 228, 238)
+            },
+        ))
+        .corner_radius(14)
+        .inner_margin(16)
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            f(ui);
+        });
+    ui.add_space(7.);
+}
+fn right(ui: &mut Ui, f: impl FnOnce(&mut Ui)) {
+    ui.with_layout(Layout::right_to_left(Align::Center), f);
+}
+fn title(ui: &mut Ui, t: &str) {
+    ui.label(Text::new(t).size(17.).strong());
+}
+fn gb(v: u64) -> String {
+    format!("{:.1} GB", v as f64 / 1073741824.)
+}
+fn percent(v: Option<f32>) -> String {
+    v.map(|f| format!("{f:.0}%"))
+        .unwrap_or_else(|| "N/A".into())
+}
+fn short(v: &str) -> String {
+    v.chars().take(360).collect()
+}
+enum Event {
+    Started,
+    Status(String),
+    Search(Vec<String>),
+    Inspect(hub::Package),
+    Imported(Spec),
+    Token(String),
+    Answer(String),
+    Stopped(String),
+}
+struct App {
+    db: Arc<Manager>,
+    tab: usize,
+    chip: usize,
+    dark: bool,
+    tx: mpsc::Sender<Event>,
+    rx: mpsc::Receiver<Event>,
+    notice: String,
+    search: String,
+    results: Vec<String>,
+    package: Option<hub::Package>,
+    edit: Option<Spec>,
+    trial: Option<(Arc<Slot>, String, Option<PathBuf>)>,
+    selection: String,
+    messages: Vec<(String, String)>,
+    input: String,
+    busy: bool,
+    cancel: Arc<AtomicBool>,
+    samples: Arc<Mutex<Vec<Sample>>>,
+    config: api::Server,
+    lan: bool,
+    addr: String,
+    custom: bool,
+    stop: Option<tokio::sync::oneshot::Sender<()>>,
+    thread: tokio::runtime::Handle,
+    online: bool,
+}
+impl App {
+    fn new(db: Arc<Manager>, config: api::Server) -> Self {
+        let (tx, rx) = mpsc::channel();
+        let m = db.clone();
+        std::thread::spawn(move || {
+            m.probe();
+        });
+        Self {
+            db,
+            tab: 0,
+            chip: 2,
+            dark: false,
+            tx,
+            rx,
+            notice: String::new(),
+            search: String::new(),
+            results: vec![],
+            package: None,
+            edit: None,
+            trial: None,
+            selection: String::new(),
+            messages: vec![],
+            input: String::new(),
+            busy: false,
+            cancel: Arc::new(AtomicBool::new(false)),
+            samples: telemetry::monitor(),
+            lan: config.lan.is_some(),
+            addr: config
+                .lan
+                .map(|a| a.to_string())
+                .unwrap_or_else(|| "192.168.1.10:8443".into()),
+            custom: config.cert.is_some(),
+            config,
+            stop: None,
+            thread: tokio::runtime::Handle::current(),
+            online: false,
+        }
+    }
+    fn job(&mut self, msg: &str, f: impl FnOnce(Arc<Manager>) -> Result<Event> + Send + 'static) {
+        self.notice = msg.into();
+        let tx = self.tx.clone();
+        let db = self.db.clone();
+        std::thread::spawn(move || {
+            let _ = tx.send(f(db).unwrap_or_else(|e| Event::Status(short(&format!("{e:#}")))));
+        });
+    }
+    fn manage(&mut self, slot: Arc<Slot>, load: bool) {
+        self.job(
+            if load {
+                "Loading model. The first compile can take several minutes."
+            } else {
+                "Releasing model memory…"
+            },
+            move |m| {
+                if load {
+                    m.load(&slot)?
+                } else {
+                    slot.unload(true)
+                }
+                Ok(Event::Status(
+                    if load {
+                        "Model ready"
+                    } else {
+                        "Model unloaded"
+                    }
+                    .into(),
+                ))
+            },
+        )
+    }
+    fn hardware(&mut self, ui: &mut Ui) {
+        let hist = self.samples.lock().unwrap().clone();
+        let s = hist.last().copied().unwrap_or_default();
+        let data = [
+            (
+                "CPU",
+                Some(s.cpu),
+                format!("{} / {} RAM", gb(s.ram), gb(s.total)),
+            ),
+            (
+                "GPU",
+                s.gpu,
+                s.vram
+                    .map(|b| format!("{} VRAM", gb(b)))
+                    .unwrap_or("VRAM unavailable".into()),
+            ),
+            (
+                "NPU",
+                s.npu,
+                s.shared
+                    .map(|b| format!("{} shared", gb(b)))
+                    .unwrap_or("Memory unavailable".into()),
+            ),
+        ];
+        ui.columns(3, |columns| {
+            for (i, col) in columns.iter_mut().enumerate() {
+                let selected = self.chip == i;
+                let (id, v, detail) = &data[i];
+                let fill = if selected {
+                    if self.dark {
+                        C::from_rgb(46, 42, 82)
+                    } else {
+                        C::from_rgb(235, 233, 255)
+                    }
+                } else if self.dark {
+                    C::from_rgb(28, 32, 45)
+                } else {
+                    C::WHITE
+                };
+                let r = Frame::new()
+                    .corner_radius(13)
+                    .fill(fill)
+                    .stroke(Stroke::new(
+                        1.0_f32,
+                        if selected {
+                            ACC
+                        } else {
+                            col.visuals().widgets.noninteractive.bg_stroke.color
+                        },
+                    ))
+                    .inner_margin(15)
+                    .show(col, |u| {
+                        u.set_min_width(u.available_width());
+                        u.horizontal(|u| {
+                            u.strong(*id);
+                            right(u, |u| {
+                                u.label(Text::new(percent(*v)).size(23.).strong());
+                            });
+                        });
+                        label(u, detail);
+                    })
+                    .response;
+                if col
+                    .interact(r.rect, col.id().with("metric"), eg::Sense::click())
+                    .on_hover_cursor(eg::CursorIcon::PointingHand)
+                    .clicked()
+                {
+                    self.chip = i
+                }
+            }
+        });
+        ui.add_space(8.);
+        panel(ui, |ui| {
+            let memory = self.chip >= 3;
+            let scale = if self.chip == 3 {
+                s.total
+            } else {
+                hist.iter()
+                    .filter_map(|x| if self.chip == 4 { x.vram } else { x.shared })
+                    .max()
+                    .unwrap_or(0)
+            };
+            let name = if memory {
+                ["System RAM", "Dedicated GPU memory", "NPU shared memory"][self.chip - 3]
+                    .to_string()
+            } else {
+                self.db
+                    .devices
+                    .try_lock()
+                    .ok()
+                    .and_then(|d| d[data[self.chip].0]["name"].as_str().map(str::to_owned))
+                    .unwrap_or_else(|| data[self.chip].0.into())
+            };
+            ui.horizontal(|ui| {
+                title(ui, &name);
+                right(ui, |ui| {
+                    for (i, id) in [(5, "Shared"), (4, "VRAM"), (3, "RAM")] {
+                        if ui.selectable_label(self.chip == i, id).clicked() {
+                            self.chip = i
+                        }
+                    }
+                    label(
+                        ui,
+                        if memory {
+                            format!("{} max", gb(scale))
+                        } else {
+                            "60 seconds".into()
+                        },
+                    );
+                });
+            });
+            let (rect, _) =
+                ui.allocate_exact_size(Vec2::new(ui.available_width(), 112.), eg::Sense::hover());
+            let painter = ui.painter();
+            let rect = rect.shrink(2.);
+            for i in 0..=4 {
+                let y = rect.top() + rect.height() * i as f32 / 4.;
+                painter.hline(
+                    rect.x_range(),
+                    y,
+                    Stroke::new(1.0_f32, ui.visuals().widgets.noninteractive.bg_stroke.color),
+                );
+            }
+            let color = if self.dark {
+                C::from_rgb(158, 147, 255)
+            } else {
+                ACC
+            };
+            let mut prev: Option<eg::Pos2> = None;
+            for (i, x) in hist.iter().enumerate() {
+                let val = match self.chip {
+                    0 => Some(x.cpu),
+                    1 => x.gpu,
+                    2 => x.npu,
+                    _ => match self.chip {
+                        3 => Some(x.ram),
+                        4 => x.vram,
+                        _ => x.shared,
+                    }
+                    .map(|b| 100. * b as f32 / scale.max(1) as f32),
+                };
+                if let Some(pct) = val {
+                    let p = eg::pos2(
+                        rect.right() - rect.width() * (hist.len() - 1 - i) as f32 / 59.,
+                        rect.bottom() - rect.height() * pct.clamp(0., 100.) / 100.,
+                    );
+                    if let Some(q) = prev {
+                        painter.add(eg::Shape::convex_polygon(
+                            vec![
+                                q,
+                                p,
+                                eg::pos2(p.x, rect.bottom()),
+                                eg::pos2(q.x, rect.bottom()),
+                            ],
+                            color.gamma_multiply(0.12),
+                            Stroke::NONE,
+                        ));
+                        painter.line_segment([q, p], Stroke::new(2.2_f32, color));
+                    }
+                    prev = Some(p);
+                }
+            }
+            if let Some(p) = prev {
+                painter.circle_filled(p, 3., color);
+            } else {
+                painter.text(
+                    rect.center(),
+                    eg::Align2::CENTER_CENTER,
+                    "Counter unavailable",
+                    eg::FontId::proportional(14.),
+                    ui.visuals().text_color(),
+                );
+            }
+            ui.horizontal(|ui| {
+                label(ui, format!("Nexus process   {} RAM", gb(s.process)));
+                right(ui, |ui| label(ui, "Now"));
+            });
+        });
+    }
+    fn list(&mut self, ui: &mut Ui, all: bool) {
+        let slots = self
+            .db
+            .list()
+            .into_iter()
+            .filter(|s| all || s.ready() || s.status.lock().unwrap().phase == "Loading")
+            .collect::<Vec<_>>();
+        panel(ui, |ui| {
+            ui.horizontal(|ui| {
+                title(
+                    ui,
+                    &format!(
+                        "{}    {}",
+                        if all {
+                            "Local library"
+                        } else {
+                            "Active models"
+                        },
+                        slots.len()
+                    ),
+                );
+                if !all {
+                    right(ui, |ui| {
+                        if ui.button("Manage models").clicked() {
+                            self.tab = 2
+                        }
+                    });
+                }
+            });
+            if slots.is_empty() {
+                ui.add_space(14.);
+                ui.vertical_centered(|ui| {
+                    ui.label(
+                        Text::new(if all {
+                            "Import a model or browse the catalog below"
+                        } else {
+                            "No models loaded"
+                        })
+                        .size(17.)
+                        .strong(),
+                    );
+                    if !all {
+                        label(
+                            ui,
+                            "Load a local model or explore the catalog to get started.",
+                        );
+                        if primary(ui, "Browse models") {
+                            self.tab = 2
+                        }
+                    }
+                });
+                ui.add_space(14.);
+            }
+            for slot in slots {
+                let v = slot.spec.lock().unwrap().clone();
+                let s = slot.status.lock().unwrap().clone();
+                let q = slot
+                    .pending
+                    .load(Ordering::SeqCst)
+                    .saturating_sub((s.phase == "Running") as usize);
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    let display = if v.id.chars().count() > 34 {
+                        format!("{}…", v.id.chars().take(33).collect::<String>())
+                    } else {
+                        v.id.clone()
+                    };
+                    ui.label(Text::new(display).strong()).on_hover_text(&v.id);
+                    label(ui, format!("{:?}    /    {}", v.task, v.backend));
+                    if !s.actual.is_empty() && s.phase != "Unloaded" {
+                        ui.colored_label(
+                            if self.dark {
+                                MINT
+                            } else {
+                                C::from_rgb(0, 115, 93)
+                            },
+                            &s.actual,
+                        )
+                        .on_hover_text(
+                            if matches!(v.task, Task::Tensor | Task::Detect) {
+                                "OpenVINO execution devices"
+                            } else if v
+                                .path
+                                .extension()
+                                .is_some_and(|x| x.eq_ignore_ascii_case("gguf"))
+                            {
+                                "Native engine backend"
+                            } else {
+                                "OpenVINO pipeline target"
+                            },
+                        );
+                    }
+                    right(ui, |ui| {
+                        if slot.ready() {
+                            if ui.button("Unload").clicked() {
+                                self.manage(slot.clone(), false)
+                            }
+                            if ui.button("Reload").clicked() {
+                                self.manage(slot.clone(), true)
+                            }
+                            if all && ui.button("Try").clicked() {
+                                if v.task == Task::Chat {
+                                    if !self.busy {
+                                        self.tab = 1;
+                                        self.selection = v.id.clone();
+                                        self.messages.clear();
+                                    }
+                                } else {
+                                    self.trial = Some((slot.clone(), String::new(), None));
+                                }
+                            }
+                        } else if s.phase != "Loading" {
+                            if primary(ui, "Load") {
+                                self.manage(slot.clone(), true)
+                            }
+                            if ui.button("Edit").clicked() {
+                                self.edit = Some(v.clone());
+                            }
+                        }
+                    });
+                });
+                let idle = if s.phase == "Ready" {
+                    manager::remaining(v.idle, s.last.elapsed().as_secs())
+                        .map(|n| format!("Idle unload {:02}:{:02}", n / 60, n % 60))
+                        .unwrap_or_else(|| "Keep loaded".into())
+                } else {
+                    String::new()
+                };
+                let speed = if s.speed > 0. {
+                    format!("{:.1} tok/s    ", s.speed)
+                } else if s.latency > 0. {
+                    format!("{:.2} req/s    ", 1000. / s.latency)
+                } else {
+                    String::new()
+                };
+                let validation = if s.verified
+                    && (s.actual == "NPU" || s.actual.starts_with("NPU."))
+                    && matches!(v.task, Task::Tensor | Task::Detect)
+                {
+                    "Verified on NPU"
+                } else if s.verified {
+                    "Output received"
+                } else {
+                    ""
+                };
+                label(
+                    ui,
+                    format!(
+                        "{}    ·    {} queued    ·    {}{:.0} ms    ·    {} requests    {}   {}",
+                        s.phase, q, speed, s.latency, s.calls, idle, validation
+                    ),
+                );
+                if !s.error.is_empty() {
+                    ui.colored_label(ui.visuals().error_fg_color, short(&s.error));
+                }
+            }
+        });
+    }
+    fn trial(&mut self, ui: &mut Ui) {
+        let Some((slot, mut prompt, mut file)) = self.trial.take() else {
+            return;
+        };
+        let spec = slot.spec.lock().unwrap().clone();
+        if !slot.ready() {
+            return;
+        }
+        let mut open = true;
+        panel(ui, |ui| {
+            title(ui, &format!("Run {} locally", spec.id));
+            let task = spec.task;
+            let filter = match task {
+                Task::Detect | Task::Vlm => Some(("Image", vec!["jpg", "jpeg", "png"])),
+                Task::Whisper => Some(("PCM16 WAV", vec!["wav"])),
+                Task::Tensor => Some(("JSON inputs", vec!["json"])),
+                _ => None,
+            };
+            let needs_file = filter.is_some();
+            if let Some((title, ext)) = filter {
+                ui.horizontal_wrapped(|ui| {
+                    if ui.button(format!("Choose {title}")).clicked() {
+                        file = rfd::FileDialog::new().add_filter(title, &ext).pick_file()
+                    }
+                    if let Some(p) = &file {
+                        label(ui, p.file_name().unwrap_or_default().to_string_lossy())
+                    }
+                });
+            }
+            let text = matches!(
+                task,
+                Task::Embedding | Task::Image | Task::Speech | Task::Vlm
+            );
+            if text {
+                ui.add(
+                    eg::TextEdit::singleline(&mut prompt)
+                        .desired_width(f32::INFINITY)
+                        .hint_text("Enter text or a prompt"),
+                );
+            }
+            ui.horizontal(|ui| {
+                if primary(ui, "Run") {
+                    if (needs_file && file.is_none()) || (text && prompt.trim().is_empty()) {
+                        self.notice = "Provide the required input first".into();
+                        return;
+                    }
+                    let ext = match task {
+                        Task::Image => Some("png"),
+                        Task::Speech => Some("wav"),
+                        Task::Tensor | Task::Embedding | Task::Detect => Some("json"),
+                        _ => None,
+                    };
+                    let dest = if let Some(ext) = ext {
+                        let Some(output) = rfd::FileDialog::new()
+                            .set_file_name(format!("result.{ext}"))
+                            .save_file()
+                        else {
+                            return;
+                        };
+                        Some(output)
+                    } else {
+                        None
+                    };
+                    let slot = slot.clone();
+                    let file = file.clone();
+                    let prompt = prompt.clone();
+                    self.job("Running inference…", move |db| {
+                        let mut input = json!({"input":prompt,"prompt":prompt});
+                        if let Some(p) = file {
+                            ensure!(
+                                fs::metadata(&p)?.len() <= 32 * 1024 * 1024,
+                                "Input exceeds 32 MiB"
+                            );
+                            let bytes = fs::read(p)?;
+                            if task == Task::Tensor {
+                                input = serde_json::from_slice(&bytes)?
+                            } else {
+                                input[if task == Task::Whisper {
+                                    "audio"
+                                } else {
+                                    "image"
+                                }] = json!(STANDARD.encode(bytes));
+                            }
+                        }
+                        let output = db.infer(&slot, input, |_| true)?;
+                        if let Some(p) = dest {
+                            let bytes = match task {
+                                Task::Image | Task::Speech => STANDARD.decode(
+                                    output[if task == Task::Speech {
+                                        "audio"
+                                    } else {
+                                        "image"
+                                    }]
+                                    .as_str()
+                                    .context("Missing output")?,
+                                )?,
+                                _ => serde_json::to_vec_pretty(&output)?,
+                            };
+                            fs::write(&p, bytes)?;
+                            Ok(Event::Status(format!("Saved {}", p.display())))
+                        } else {
+                            Ok(Event::Status(
+                                output["text"].as_str().unwrap_or_default().into(),
+                            ))
+                        }
+                    });
+                }
+                if ui.button("Close").clicked() {
+                    open = false
+                }
+            });
+        });
+        if open {
+            self.trial = Some((slot, prompt, file));
+        }
+    }
+    fn models(&mut self, ui: &mut Ui) {
+        self.trial(ui);
+        ui.horizontal_wrapped(|ui| {
+            if primary(ui, "Import folder") {
+                if let Some(p) = rfd::FileDialog::new().pick_folder() {
+                    self.edit = Some(Spec::from_path(p))
+                }
+            }
+            if ui.button("Import file").clicked() {
+                if let Some(p) = rfd::FileDialog::new()
+                    .add_filter("Model", &["gguf", "xml", "onnx"])
+                    .pick_file()
+                {
+                    self.edit = Some(Spec::from_path(p))
+                }
+            }
+        });
+        if let Some(mut spec) = self.edit.take() {
+            let mut keep = true;
+            panel(ui, |ui| {
+                title(ui, "Model settings");
+                label(ui, spec.path.display().to_string());
+                ui.horizontal_wrapped(|ui| {
+                    ui.add(eg::TextEdit::singleline(&mut spec.id).desired_width(210.));
+                    eg::ComboBox::from_id_salt("task")
+                        .selected_text(format!("{:?}", spec.task))
+                        .show_ui(ui, |ui| {
+                            for t in TASKS {
+                                ui.selectable_value(&mut spec.task, t, format!("{t:?}"));
+                            }
+                        });
+                    eg::ComboBox::from_id_salt("backend")
+                        .selected_text(&spec.backend)
+                        .show_ui(ui, |ui| {
+                            for b in MODES {
+                                ui.selectable_value(&mut spec.backend, b.into(), b);
+                            }
+                        });
+                    eg::ComboBox::from_id_salt("idle")
+                        .selected_text(if spec.idle == 0 {
+                            "Keep loaded".into()
+                        } else {
+                            format!("{} min", spec.idle)
+                        })
+                        .show_ui(ui, |ui| {
+                            for n in [0, 5, 15, 30] {
+                                ui.selectable_value(
+                                    &mut spec.idle,
+                                    n,
+                                    if n == 0 {
+                                        "Keep loaded".into()
+                                    } else {
+                                        format!("{n} min")
+                                    },
+                                );
+                            }
+                        });
+                });
+                ui.horizontal(|ui| {
+                    if primary(ui, "Save model") {
+                        match self.db.register(spec.clone()) {
+                            Ok(_) => {
+                                keep = false;
+                                self.notice = "Saved to library".into()
+                            }
+                            Err(e) => self.notice = e.to_string(),
+                        }
+                    }
+                    if ui.button("Cancel").clicked() {
+                        keep = false
+                    }
+                });
+            });
+            if keep {
+                self.edit = Some(spec)
+            }
+        }
+        self.list(ui, true);
+        panel(ui, |ui| {
+            title(ui, "Discover");
+            ui.horizontal(|ui| {
+                let field = ui.add(
+                    eg::TextEdit::singleline(&mut self.search)
+                        .hint_text("Search Hugging Face or paste owner/model@revision")
+                        .desired_width(ui.available_width() - 185.),
+                );
+                if ui.button("Search").clicked()
+                    || (field.lost_focus() && ui.input(|i| i.key_pressed(eg::Key::Enter)))
+                {
+                    let q = self.search.trim().to_owned();
+                    if q.contains('@') {
+                        self.job("Checking revision…", move |_| {
+                            Ok(Event::Inspect(hub::inspect(&q)?))
+                        })
+                    } else {
+                        self.job("Searching…", move |_| Ok(Event::Search(hub::search(&q)?)))
+                    }
+                }
+                if ui.button("Catalog").clicked() {
+                    self.results.clear();
+                    self.search.clear();
+                }
+            });
+            if let Some(pkg) = self.package.take() {
+                let mut keep = true;
+                ui.separator();
+                ui.strong(&pkg.repo);
+                label(
+                    ui,
+                    format!(
+                        "Revision {}   ·   Download only trusted models. Check the license first.",
+                        &pkg.rev[..10]
+                    ),
+                );
+                ui.hyperlink_to(
+                    "Model card and license",
+                    format!("https://huggingface.co/{}", pkg.repo),
+                );
+                for f in &pkg.options {
+                    if ui.button(format!("Download   {f}")).clicked() {
+                        let p = pkg.clone();
+                        let choice = f.clone();
+                        let tx = self.tx.clone();
+                        self.job("Starting download…", move |m| {
+                            let mut last = Instant::now();
+                            let model = p.install(&m.home.join("models"), &choice, |msg| {
+                                if last.elapsed().as_millis() > 200 {
+                                    let _ = tx.send(Event::Status(msg));
+                                    last = Instant::now();
+                                }
+                            })?;
+                            Ok(Event::Imported(model))
+                        });
+                        keep = false
+                    }
+                }
+                if ui.button("Close").clicked() {
+                    keep = false
+                }
+                if keep {
+                    self.package = Some(pkg)
+                }
+            }
+            let entries: Vec<_> = if self.results.is_empty() {
+                hub::CATALOG
+                    .iter()
+                    .map(|(id, d)| (id.to_string(), *d))
+                    .collect()
+            } else {
+                self.results
+                    .iter()
+                    .map(|x| (x.clone(), "Public repository"))
+                    .collect()
+            };
+            for (id, desc) in entries {
+                ui.separator();
+                ui.horizontal_wrapped(|ui| {
+                    ui.vertical(|ui| {
+                        ui.set_max_width((ui.available_width() - 130.).max(200.));
+                        ui.strong(&id);
+                        label(ui, desc);
+                    });
+                    right(ui, |ui| {
+                        if ui.button("View files").clicked() {
+                            self.job("Checking package…", move |_| {
+                                Ok(Event::Inspect(hub::inspect(&id)?))
+                            })
+                        }
+                    });
+                });
+            }
+        });
+    }
+    fn chat(&mut self, ui: &mut Ui) {
+        let options: Vec<String> = self
+            .db
+            .list()
+            .iter()
+            .filter_map(|s| {
+                let spec = s.spec.lock().unwrap();
+                if s.ready() && spec.task == Task::Chat {
+                    Some(spec.id.clone())
+                } else {
+                    None
+                }
+            })
+            .collect();
+        if options.is_empty() {
+            panel(ui, |u| {
+                title(u, "Choose a chat model");
+                label(u, "Load a chat model from your library first.");
+                if primary(u, "Open models") {
+                    self.tab = 2
+                }
+            });
+            return;
+        }
+        let old = self.selection.clone();
+        if !options.contains(&old) && !self.busy {
+            self.selection = options[0].clone();
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.add_enabled_ui(!self.busy, |ui| {
+                eg::ComboBox::from_id_salt("conversation")
+                    .selected_text(&self.selection)
+                    .show_ui(ui, |ui| {
+                        for name in options {
+                            ui.selectable_value(&mut self.selection, name.clone(), name);
+                        }
+                    });
+                if ui.button("New chat").clicked() {
+                    self.messages.clear();
+                }
+            });
+        });
+        if self.selection != old {
+            self.messages.clear();
+        }
+        panel(ui, |ui| {
+            let height = (ui.ctx().screen_rect().height() - 340.).max(145.);
+            eg::ScrollArea::vertical()
+                .id_salt("chat history")
+                .stick_to_bottom(true)
+                .max_height(height)
+                .show(ui, |ui| {
+                    ui.set_min_height(height);
+                    if self.messages.is_empty() {
+                        ui.add_space(height * 0.28);
+                        ui.vertical_centered(|ui| {
+                            title(ui, "Start a conversation");
+                            label(ui, "This conversation stays on your computer.");
+                        });
+                    }
+                    for (role, text) in &self.messages {
+                        ui.add_space(9.);
+                        ui.label(
+                            Text::new(if role == "user" { "You" } else { "Nexus" })
+                                .color(if role == "user" {
+                                    ui.visuals().text_color()
+                                } else if self.dark {
+                                    MINT
+                                } else {
+                                    ACC
+                                })
+                                .strong(),
+                        );
+                        ui.add(eg::Label::new(text).wrap().selectable(true));
+                        ui.add_space(12.);
+                    }
+                });
+        });
+        ui.horizontal(|ui| {
+            let input = ui.add_enabled(
+                !self.busy,
+                eg::TextEdit::singleline(&mut self.input)
+                    .desired_width((ui.available_width() - 95.).max(150.))
+                    .hint_text("Message this model…")
+                    .margin(10),
+            );
+            if self.busy {
+                if ui.button("Stop").clicked() {
+                    self.cancel.store(true, Ordering::SeqCst)
+                }
+            } else if (primary(ui, "Send")
+                || input.lost_focus() && ui.input(|i| i.key_pressed(eg::Key::Enter)))
+                && !self.input.trim().is_empty()
+            {
+                let Ok(slot) = self.db.get(&self.selection) else {
+                    return;
+                };
+                self.messages
+                    .push(("user".into(), std::mem::take(&mut self.input)));
+                let history = self
+                    .messages
+                    .iter()
+                    .map(|(role, text)| json!({"role":role,"content":text}))
+                    .collect::<Vec<_>>();
+                self.messages.push(("assistant".into(), String::new()));
+                self.busy = true;
+                self.cancel.store(false, Ordering::SeqCst);
+                let db = self.db.clone();
+                let tx = self.tx.clone();
+                let stop = self.cancel.clone();
+                std::thread::spawn(move || {
+                    let out = db.infer(&slot, json!({"messages":history,"max_tokens":128}), |s| {
+                        !stop.load(Ordering::SeqCst) && tx.send(Event::Token(s.into())).is_ok()
+                    });
+                    let answer = match out {
+                        Ok(v) => v["text"].as_str().unwrap_or_default().into(),
+                        Err(e) => short(&e.to_string()),
+                    };
+                    let _ = tx.send(Event::Answer(answer));
+                });
+                input.request_focus();
+            }
+        });
+    }
+    fn server(&mut self, ui: &mut Ui) {
+        panel(ui, |ui| {
+            ui.horizontal(|ui| {
+                title(ui, "Local API");
+                right(ui, |ui| {
+                    if self.stop.is_some() {
+                        if ui.button("Stop server").clicked() {
+                            if let Some(stop) = self.stop.take() {
+                                let _ = stop.send(());
+                            }
+                            self.online = false;
+                        }
+                    } else if primary(ui, "Start server") {
+                        self.config.lan = if self.lan {
+                            match self.addr.parse() {
+                                Ok(a) => Some(a),
+                                Err(_) => {
+                                    self.notice = "Enter an IPv4 address and port".into();
+                                    return;
+                                }
+                            }
+                        } else {
+                            None
+                        };
+                        if !self.custom {
+                            self.config.cert = None;
+                            self.config.key = None;
+                        }
+                        if self.custom
+                            && self.lan
+                            && (self.config.cert.is_none() || self.config.key.is_none())
+                        {
+                            self.notice = "Choose the certificate and key files".into();
+                            return;
+                        }
+                        let (tx, rx) = tokio::sync::oneshot::channel();
+                        self.stop = Some(tx);
+                        let cfg = self.config.clone();
+                        let db = self.db.clone();
+                        let events = self.tx.clone();
+                        self.thread.spawn(async move {
+                            let res = api::serve(db, cfg, rx, || {
+                                let _ = events.send(Event::Started);
+                            })
+                            .await;
+                            let _ = events.send(Event::Stopped(
+                                res.err()
+                                    .map(|e| e.to_string())
+                                    .unwrap_or("Server stopped".into()),
+                            ));
+                        });
+                        self.notice = "Starting server…".into();
+                    }
+                });
+            });
+            ui.add_enabled_ui(self.stop.is_none(), |ui| {
+                ui.horizontal(|ui| {
+                    ui.label("Port");
+                    ui.add(eg::DragValue::new(&mut self.config.port).range(1024..=65535));
+                });
+            });
+            ui.separator();
+            for (label_text, url) in [
+                (
+                    "OpenAI",
+                    format!("http://127.0.0.1:{}/v1", self.config.port),
+                ),
+                ("Ollama", format!("http://127.0.0.1:{}", self.config.port)),
+                (
+                    "Docker",
+                    format!("http://host.docker.internal:{}/v1", self.config.port),
+                ),
+            ] {
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong(label_text);
+                    ui.monospace(&url);
+                    right(ui, |ui| {
+                        if ui.small_button("Copy").clicked() {
+                            ui.ctx().copy_text(url)
+                        }
+                    });
+                });
+            }
+        });
+        panel(ui, |ui| {
+            title(ui, "Access keys");
+            label(
+                ui,
+                "Session keys rotate on launch unless set via environment variables.",
+            );
+            ui.horizontal_wrapped(|ui| {
+                if ui.button("Copy user key").clicked() {
+                    ui.ctx().copy_text(self.config.keys.user.clone());
+                    self.notice = "User key copied".into();
+                }
+                if ui.button("Copy admin key").clicked() {
+                    ui.ctx().copy_text(self.config.keys.admin.clone());
+                    self.notice = "Admin key copied".into();
+                }
+            });
+        });
+        panel(ui, |ui| {
+            title(ui, "Network access");
+            ui.add_enabled_ui(self.stop.is_none(),|ui|{
+ ui.checkbox(&mut self.lan,"Allow LAN clients over HTTPS");
+ if self.lan{
+ ui.horizontal(|ui|{ui.label("Local address");ui.text_edit_singleline(&mut self.addr);});
+ ui.checkbox(&mut self.custom,"Use a custom certificate");
+ if self.custom{
+ for (name,key) in [("Certificate PEM",&mut self.config.cert),("Private key PEM",&mut self.config.key)]{ui.horizontal_wrapped(|ui|{if ui.button(name).clicked(){*key=rfd::FileDialog::new().pick_file()}if let Some(p)=key{label(ui,p.display().to_string())}});}
+ }else{label(ui,"An automatic certificate will be created for this address. Share only certificate.pem.");
+ if ui.button("Open certificate directory").clicked(){let _=std::process::Command::new("explorer.exe").arg(self.db.home.join("tls")).spawn();}}
+ }
+ });
+            if self.lan {
+                ui.monospace(format!("https://{}", self.addr));
+            }
+        });
+    }
+}
+impl eframe::App for App {
+    fn update(&mut self, ctx: &eg::Context, _: &mut eframe::Frame) {
+        ctx.request_repaint_after(Duration::from_millis(if self.busy { 40 } else { 500 }));
+        while let Ok(event) = self.rx.try_recv() {
+            match event {
+                Event::Started => {
+                    self.online = true;
+                    self.notice = "Server started".into()
+                }
+                Event::Status(s) => self.notice = s,
+                Event::Search(v) => {
+                    self.notice = format!("{} search results", v.len());
+                    self.results = v;
+                    self.package = None
+                }
+                Event::Inspect(p) => {
+                    self.notice.clear();
+                    self.package = Some(p)
+                }
+                Event::Imported(s) => {
+                    self.notice = "Download complete. Review settings and save.".into();
+                    self.edit = Some(s)
+                }
+                Event::Token(chunk) => {
+                    if let Some((_, s)) = self.messages.last_mut() {
+                        s.push_str(&chunk)
+                    }
+                }
+                Event::Answer(text) => {
+                    if let Some((_, s)) = self.messages.last_mut() {
+                        if s.is_empty() {
+                            *s = text
+                        }
+                    }
+                    self.busy = false
+                }
+                Event::Stopped(s) => {
+                    self.stop = None;
+                    self.online = false;
+                    self.notice = s
+                }
+            }
+        }
+        let bg = if self.dark {
+            C::from_rgb(17, 20, 29)
+        } else {
+            C::from_rgb(245, 246, 251)
+        };
+        eg::SidePanel::left("workspace")
+            .exact_width(190.)
+            .resizable(false)
+            .frame(Frame::new().fill(NAV).inner_margin(16))
+            .show(ctx, |ui| {
+                ui.add_space(9.);
+                ui.horizontal(|ui| {
+                    let (rect, _) = ui.allocate_exact_size(Vec2::splat(36.), eg::Sense::hover());
+                    ui.painter().rect_filled(rect, 10, ACC);
+                    let p = |x: f32, y: f32| rect.left_top() + Vec2::new(x, y);
+                    ui.painter().add(eg::Shape::line(
+                        vec![p(10., 27.), p(10., 9.), p(26., 27.), p(26., 9.)],
+                        Stroke::new(4.0_f32, C::WHITE),
+                    ));
+                    ui.painter()
+                        .line_segment([p(10., 27.), p(10., 16.)], Stroke::new(4.0_f32, MINT));
+                    ui.label(Text::new("Nexus").size(23.).strong().color(C::WHITE));
+                });
+                ui.add_space(29.);
+                ui.label(Text::new("WORKSPACE").size(11.).color(SOFT));
+                ui.add_space(6.);
+                for (i, t) in TABS.iter().enumerate() {
+                    let (rect, click) = ui.allocate_exact_size(
+                        Vec2::new(ui.available_width(), 43.),
+                        eg::Sense::click(),
+                    );
+                    let active = self.tab == i;
+                    if active || click.hovered() {
+                        ui.painter().rect_filled(rect, 8, C::from_rgb(43, 49, 86));
+                    }
+                    let ink = if active { C::WHITE } else { SOFT };
+                    let a = rect.left_center() + Vec2::new(20., 0.);
+                    let pen = ui.painter();
+                    let stroke = Stroke::new(1.6_f32, ink);
+                    match i {
+                        0 => {
+                            for x in [-4.5, 4.5] {
+                                for y in [-4.5, 4.5] {
+                                    pen.rect_filled(
+                                        eg::Rect::from_center_size(
+                                            a + eg::vec2(x, y),
+                                            Vec2::splat(6.5),
+                                        ),
+                                        2,
+                                        ink,
+                                    );
+                                }
+                            }
+                        }
+                        1 => {
+                            pen.rect_stroke(
+                                eg::Rect::from_center_size(a, Vec2::new(16., 13.)),
+                                4,
+                                stroke,
+                                eg::StrokeKind::Middle,
+                            );
+                            pen.line_segment(
+                                [a + eg::vec2(-4., 6.), a + eg::vec2(-6., 10.)],
+                                stroke,
+                            );
+                        }
+                        2 => {
+                            for y in [-4., 0., 4.] {
+                                pen.add(eg::Shape::line(
+                                    vec![
+                                        a + eg::vec2(-8., y - 2.),
+                                        a + eg::vec2(0., y + 2.),
+                                        a + eg::vec2(8., y - 2.),
+                                    ],
+                                    stroke,
+                                ));
+                            }
+                        }
+                        _ => {
+                            for y in [-4.5, 4.5] {
+                                pen.rect_stroke(
+                                    eg::Rect::from_center_size(
+                                        a + eg::vec2(0., y),
+                                        Vec2::new(16., 6.),
+                                    ),
+                                    2,
+                                    stroke,
+                                    eg::StrokeKind::Middle,
+                                );
+                            }
+                        }
+                    }
+                    ui.painter().text(
+                        rect.left_center() + eg::vec2(40., 0.),
+                        eg::Align2::LEFT_CENTER,
+                        *t,
+                        eg::FontId::proportional(15.),
+                        ink,
+                    );
+                    if click
+                        .on_hover_cursor(eg::CursorIcon::PointingHand)
+                        .clicked()
+                    {
+                        self.tab = i
+                    }
+                }
+                ui.with_layout(Layout::bottom_up(Align::Min), |ui| {
+                    ui.label(
+                        Text::new(format!("v{}  /  x64", env!("CARGO_PKG_VERSION")))
+                            .size(11.)
+                            .color(SOFT),
+                    );
+                    if ui
+                        .add(
+                            Button::new(
+                                Text::new(if self.dark {
+                                    "Light theme"
+                                } else {
+                                    "Dark theme"
+                                })
+                                .color(C::WHITE),
+                            )
+                            .fill(C::from_rgb(43, 49, 86)),
+                        )
+                        .clicked()
+                    {
+                        self.dark = !self.dark;
+                        ctx.set_visuals(if self.dark {
+                            eg::Visuals::dark()
+                        } else {
+                            eg::Visuals::light()
+                        });
+                    }
+                    ui.add_space(10.);
+                    ui.label(
+                        Text::new(if self.online {
+                            "●  Server online"
+                        } else {
+                            "○  Server offline"
+                        })
+                        .color(if self.online { MINT } else { SOFT }),
+                    );
+                });
+            });
+        eg::CentralPanel::default()
+            .frame(Frame::new().fill(bg).inner_margin(25))
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.vertical(|ui| {
+                        label(ui, "LOCAL WORKSPACE");
+                        ui.label(Text::new(TABS[self.tab]).strong().size(28.));
+                    });
+                    right(ui, |ui| {
+                        if ui
+                            .button(if self.online {
+                                "Server online"
+                            } else {
+                                "Server settings"
+                            })
+                            .clicked()
+                        {
+                            self.tab = 3
+                        }
+                    });
+                });
+                ui.add_space(12.);
+                if !self.notice.is_empty() {
+                    ui.horizontal_wrapped(|ui| {
+                        if ui.small_button("Dismiss").clicked() {
+                            self.notice.clear()
+                        }
+                        ui.add(eg::Label::new(short(&self.notice)).selectable(true).wrap());
+                    });
+                }
+                eg::ScrollArea::vertical()
+                    .id_salt(self.tab)
+                    .auto_shrink([false, false])
+                    .show(ui, |ui| match self.tab {
+                        0 => {
+                            self.hardware(ui);
+                            self.list(ui, false)
+                        }
+                        1 => self.chat(ui),
+                        2 => self.models(ui),
+                        _ => self.server(ui),
+                    });
+            });
+    }
+}
+pub fn open(db: Arc<Manager>, cfg: api::Server) -> Result<()> {
+    let options = eframe::NativeOptions {
+        viewport: eg::ViewportBuilder::default()
+            .with_inner_size([1110., 780.])
+            .with_min_inner_size([865., 600.]),
+        ..Default::default()
+    };
+    eframe::run_native(
+        "Nexus",
+        options,
+        Box::new(move |cc| {
+            cc.egui_ctx.set_visuals(eg::Visuals::light());
+            cc.egui_ctx.style_mut(|s| {
+                s.spacing.item_spacing = Vec2::new(10., 8.);
+                s.spacing.button_padding = Vec2::new(13., 8.);
+                s.spacing.interact_size.y = 30.;
+                s.text_styles
+                    .insert(eg::TextStyle::Body, eg::FontId::proportional(14.));
+            });
+            Ok(Box::new(App::new(db, cfg)))
+        }),
+    )
+    .map_err(|e| anyhow::anyhow!(e.to_string()))
+}

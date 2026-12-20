@@ -2,9 +2,15 @@
 
 # Nexus
 
-A Rust inference runtime for local **LLaMA-style GGUF models**, with a native Linux desktop manager, a CLI, an OpenAI-compatible HTTP API and a safetensors-to-GGUF converter.
+Nexus runs local AI models on Windows and Linux. The Windows desktop combines a Rust and egui interface, CPU and CUDA inference for supported GGUF models, and [nexus-npu](https://github.com/luen-eth/nexus-npu) for Intel AI Boost and OpenVINO models.
 
-CPU is the default. Supported x86 processors use runtime-selected AVX2/FMA projections; other processors use the portable scalar path. NVIDIA CUDA is an explicit option, with device-resident F32 weights and reusable transfer workspaces.
+**[Download the Windows x64 beta](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.1)** · [Windows guide](docs/windows.md) · [Hardware results](docs/windows-validation.md)
+
+Open `nexus.exe` to browse models, import local files, run chat or manage a multi-model server. The single executable unpacks its private runtime on first launch. Model weights are separate. The server supports OpenAI and Ollama client subsets, API roles, Docker Desktop access and optional HTTPS on a private network.
+
+![Windows dashboard](docs/assets/windows-dashboard.png)
+
+The original GGUF runtime includes a native Linux desktop manager, CLI, HTTP server and safetensors converter. It defaults to CPU with runtime-selected AVX2/FMA projections or the portable scalar path. NVIDIA CUDA is an explicit option with device-resident F32 weights and reusable transfer workspaces. The sections below describe those tools.
 
 **Status:** working prototype · **Rust:** 1.88+ · **License:** Apache-2.0
 

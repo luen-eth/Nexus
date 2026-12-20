@@ -1,4 +1,7 @@
 //! Nexus CLI tool - command-line interface for model inference.
+#![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
+#[cfg(windows)]
+mod studio;
 
 use anyhow::{Context, Result};
 use clap::{Parser, Subcommand};
@@ -201,6 +204,15 @@ enum Commands {
 
 #[tokio::main]
 async fn main() -> Result<()> {
+    #[cfg(windows)]
+    {
+        unsafe {
+            windows_sys::Win32::System::Console::AttachConsole(u32::MAX);
+        }
+        if studio::matches() {
+            return studio::start().await;
+        }
+    }
     // Restore the Unix pipe convention for the CLI: `nexus info | head`
     // should end quietly at the reader's close instead of panicking on
     // EPIPE with exit code 101. The server keeps SIGPIPE ignored on

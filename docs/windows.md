@@ -1,0 +1,103 @@
+# Nexus for Windows
+
+[Download the Windows x64 beta](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.1) · [Hardware results](windows-validation.md) · [Rust NPU library](https://github.com/luen-eth/nexus-npu)
+
+![Nexus on Windows with two NPU models and one CUDA model](assets/windows-dashboard.png)
+
+## Start here
+
+1. Use Windows 11 x64 with current graphics drivers. For NPU workloads, install the Intel AI Boost driver from your device vendor. The NVIDIA path needs a compatible NVIDIA driver. CPU mode works without either accelerator.
+2. Compare `Get-FileHash .\nexus.exe -Algorithm SHA256` with the release notes. The beta is unsigned. Double-click `nexus.exe`. On first launch allow time for the private runtime to unpack into `%LOCALAPPDATA%\Nexus\runtime`. The app opens the Dashboard. Internet access is required for online discovery and download. Models are separate.
+3. Open **Models**. Start with BGE for a small embedding test or LFM2.5 for chat. Choose **View files**, review the license and download a ready package. For a local GenAI export use **Import folder**. For an ONNX graph, an IR XML with its matching BIN or a GGUF file use **Import file**.
+4. Choose a unique ID, task, backend and idle time. Save the model and press **Load**. The first compilation can take several minutes. Use **Try** to run a loaded model. Image generation, speech, detection, embeddings and tensor results can be saved to a file. For text chat, select a model in **Chat**, send a message and use **Stop** to cancel decoding.
+5. **Unload** frees one model and preserves the files. Other models stay available. To change settings unload the model and choose **Edit**. Automatic unloading can be disabled or set to 5, 15 or 30 minutes. A sleeping model wakes on the next request. A manually unloaded model needs an explicit load.
+
+The public Hugging Face search also accepts `owner/model@revision` for a tag or commit. The downloader pins the resolved revision, checks sizes and advertised LFS SHA-256 digests and stages downloads before installation. Only load trusted models. Review the model card before downloading. A file extension or catalog entry alone cannot guarantee that a graph will compile on your driver. Check the task before saving. Raw checkpoint repositories can require separate conversion. This application does not run remote repository code or convert models.
+
+## Execution and metrics
+
+The Windows executable contains the Rust engine, egui UI and server, plus a compressed CPython runtime with OpenVINO, GenAI, tokenizers and their dependencies. Each OpenVINO session owns a private worker process managed by [nexus-npu 0.1.2](https://github.com/luen-eth/nexus-npu/releases/tag/v0.1.2). Native GGUF runs inside Rust. No Python installation or developer tools are needed for the release. Use `NEXUS_HOME` to override the writable data directory. Model registrations are stored in `models.json`. Use a single application instance per data directory when editing the registry.
+
+| Selection | Behavior |
+| --- | --- |
+| Auto | GGUF uses CPU. For OpenVINO chat, embeddings, transcription and graphs, consider device availability and model size against reported memory. Try NPU first when suitable and retry a failed load on CPU. Speech synthesis, image generation and visual chat default to CPU. |
+| NPU | Request Intel NPU explicitly. An unsupported export fails to load. No automatic CPU retry. |
+| Hybrid | Use OpenVINO HETERO for IR and ONNX. The whole graph can land on one device. Image pipelines use CPU text encoding, NPU denoising and CPU decoding. |
+| CPU | Run supported GGUF or OpenVINO models on the CPU. |
+| CUDA | Use the native NVIDIA path for supported GGUF language models. |
+
+Click CPU, GPU, NPU, RAM, VRAM or Shared to inspect the last minute. Windows performance counters supply the busiest engine, largest dedicated adapter allocation and shared memory associated with the neural engine. The Nexus process figure excludes worker processes. Missing counters are unavailable. Shared memory is part of system RAM. The OpenVINO allocation sample in metrics is device telemetry and must not be summed across models.
+
+Model rows show the selected backend, execution device or pipeline target, last latency, throughput, queued requests and countdown. The verification label requires an actual result plus OpenVINO graph execution device information. For GenAI, a pipeline target does not identify the device for every operator. Registrations and weights persist across launches. Loaded sessions and chat history are local to the current process. Each slot accepts up to 16 outstanding requests. NPU inference is serialized. Reload builds a replacement before releasing the previous session and can temporarily require extra memory.
+
+## Server and CLI
+
+Use **Server** to start or stop the API and copy credentials. The desktop generates distinct session credentials unless you set `NEXUS_API_KEY` and `NEXUS_ADMIN_KEY`. The headless server requires both. All routes require `Authorization: Bearer <key>` or `X-Api-Key`. Give ordinary clients the user key. Keep the admin key private.
+
+```powershell
+.\nexus.exe probe | Out-String
+.\nexus.exe register --id assistant --model C:\Models\LFM2.5-1.2B-Instruct-int4-gq-ov --task chat --backend NPU --idle 15 | Out-String
+.\nexus.exe infer --id assistant --prompt "What is 2+2?" | Out-String
+.\nexus.exe desktop --load assistant
+```
+
+For a headless session, use a new PowerShell window. Retain the keys in the client or a secret store. The following commands create fresh credentials in the current shell.
+
+```powershell
+$env:NEXUS_API_KEY = [guid]::NewGuid().ToString('N')
+$env:NEXUS_ADMIN_KEY = [guid]::NewGuid().ToString('N')
+$headers = @{Authorization = "Bearer $env:NEXUS_API_KEY"}
+$server = Start-Process -FilePath .\nexus.exe -ArgumentList 'serve --load assistant --port 8080' -PassThru -WindowStyle Hidden
+# Once the model has loaded
+Invoke-RestMethod http://127.0.0.1:8080/v1/models -Headers $headers
+$body = @{ model='assistant'; messages=@(@{role='user'; content='Hello'}) } | ConvertTo-Json -Depth 5
+Invoke-RestMethod http://127.0.0.1:8080/v1/chat/completions -Method Post -Headers $headers -ContentType application/json -Body $body
+```
+
+Repeat `--load ID` to preload more models. `run --model PATH --task chat --backend NPU --prompt "Hello"` runs an export. `infer --id ID --input request.json` accepts the task payload. The existing GGUF CLI and separate Linux server remain available. Their original single-model API documentation applies to `nexus-server`.
+
+- Local clients use `http://127.0.0.1:8080/v1` for OpenAI or `http://127.0.0.1:8080` for Ollama.
+- Docker Desktop clients on Windows can use `http://host.docker.internal:8080/v1`. For Open WebUI configure the OpenAI base URL and user key. The Windows process owns the NPU. No NPU device passthrough is needed for this setup.
+- LAN is off by default. Enable it in **Server** or add `--lan 192.168.1.10:8443` with the actual private adapter address. Both keys must have at least 16 characters. This adds an HTTPS listener and keeps plain HTTP on loopback. No firewall rules are changed.
+- Automatic certificates live under `tls\<address>`. Share only `certificate.pem` with trusted clients and verify it before trusting it. For custom PEM material supply both `--cert chain.pem --key private.pem`. Protect the data directory and private keys. Stop the server before changing listeners.
+
+### Supported API subset
+
+| Route | Request and result |
+| --- | --- |
+| GET `/v1/models`, `/api/tags`, `/api/ps` | Available IDs or resident models. Admin listings include unloaded registrations where appropriate. |
+| POST `/v1/chat/completions`, `/v1/completions` | String messages or prompt, optional max_tokens and stream. OpenAI SSE with a final [DONE]. Vlm accepts a text part and a base64 image data URL in the final message. |
+| POST `/api/chat`, `/api/generate` | Ollama messages or prompt, optional options.num_predict. NDJSON by default. Set stream to false for JSON. Admin keep_alive zero can unload a model. |
+| POST `/v1/embeddings`, `/api/embed` | input string or string array. Float vectors. |
+| POST `/v1/audio/transcriptions` | Multipart model and file, mono or stereo PCM16 WAV. |
+| POST `/v1/audio/speech` | input text. Model default voice, WAV only. |
+| POST `/v1/images/generations` | prompt. Base64 PNG, 512 × 512. |
+| POST `/v1/vision/detect` | image as base64. YOLOv8 COCO labels, confidence and pixel boxes. |
+| POST `/v1/infer` | inputs object keyed by graph input name. Outputs in graph order. |
+| GET `/health`, `/metrics`, `/v1/backends` | Health, per-model JSON metrics and supported backend modes. |
+| POST `/v1/model/load`, `/v1/model/reload`, `/v1/model/unload` | Admin only. Provide `{"model":"assistant"}`. Paths cannot be registered remotely. |
+
+All inference requests require a model ID. The body limit is 32 MiB. This beta uses greedy text generation. Tool calls, arbitrary sampling options, remote image URLs, remote model installation and full protocol parity are outside this subset. NPU LFM uses a 512-token prompt budget. Keep conversations short or start a new chat. Embeddings use up to 128 input tokens.
+
+## Build the single executable
+
+Use Windows x64, stable Rust MSVC, Visual Studio C++ Build Tools, CMake, libclang and CPython 3.12 x64 with its complete standard library. Set `LIBCLANG_PATH` to the directory containing libclang.dll if needed. Run from a fresh checkout in Developer PowerShell so an earlier dynamic CMake cache is not reused. The CRT path must point to your redistributable x64 VC143 directory. Review the applicable redistribution terms before distribution.
+
+```powershell
+$env:LLAMA_STATIC_CRT = "1"
+$env:LLAMA_LIB_PROFILE = "Release"
+$env:CMAKE_MSVC_RUNTIME_LIBRARY = "MultiThreaded"
+$env:_CL_ = "/MT"
+$env:RUSTFLAGS = "-C target-feature=+crt-static"
+$env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+cargo build --locked --target x86_64-pc-windows-msvc --release --features cuda --bin nexus
+py -3.12 -m venv .runtime
+$python = ".\.runtime\Scripts\python.exe"
+& $python -m pip install openvino==2026.5.1 openvino-genai==2026.5.1.0 openvino-tokenizers==2026.5.1.0 openvino-telemetry==2026.5.1 numpy==2.5.5 Pillow==13.0.0 packaging==26.4
+$crt = Join-Path $env:VCToolsRedistDir "x64\Microsoft.VC143.CRT"
+& $python packaging/windows/runtime.py $crt runtime.zip
+& $python packaging/windows/notices.py runtime.zip
+& $python packaging/windows/package.py target/x86_64-pc-windows-msvc/release/nexus.exe runtime.zip nexus.exe
+```
+
+The raw Cargo executable expects `NEXUS_PYTHON` to point to a trusted interpreter for OpenVINO. The packaged executable resolves its own runtime. The ZIP is extracted by digest under the data folder and contains CPython, package notices and the Rust dependency license index. Do not append bytes to the packaged executable. The release layout uses a fixed footer at the end of the file.

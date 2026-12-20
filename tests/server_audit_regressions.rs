@@ -571,22 +571,26 @@ async fn cors_headers_require_an_explicit_origin() {
 }
 
 #[tokio::test]
-async fn fifo_model_paths_are_rejected_before_wedging_the_loader() {
-    // Opening a FIFO blocks the loader thread forever and wedges every
-    // model-lifecycle endpoint behind the lifecycle guard; the precheck must
-    // reject it before enqueueing.
+async fn non_regular_paths_are_rejected_before_wedging_the_loader() {
     let server = TestServer::new("audit-A", false, options()).await;
     let dir = tempfile::tempdir().unwrap();
-    let fifo = dir.path().join("trap.fifo");
-    let status = std::process::Command::new("mkfifo")
-        .arg(&fifo)
-        .status()
-        .unwrap();
-    assert!(status.success(), "this test requires mkfifo");
+    // Opening a FIFO blocks indefinitely. Windows has no mkfifo utility.
+    #[cfg(unix)]
+    let invalid_path = {
+        let fifo = dir.path().join("trap.fifo");
+        let status = std::process::Command::new("mkfifo")
+            .arg(&fifo)
+            .status()
+            .unwrap();
+        assert!(status.success(), "this test requires mkfifo");
+        fifo
+    };
+    #[cfg(not(unix))]
+    let invalid_path = dir.path().to_owned();
     let response = server
         .post(
             "/v1/model/load",
-            json!({"model": fifo.display().to_string()}),
+            json!({"model": invalid_path.display().to_string()}),
         )
         .await;
     assert_eq!(response.status(), 400);

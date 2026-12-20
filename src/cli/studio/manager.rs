@@ -1,0 +1,560 @@
+use super::*;
+use nexus::backend::BackendType;
+use nexus::engine::{GenerationConfig, InferenceConfig, InferenceEngine};
+use nexus_npu::{Runtime, Session, Task};
+use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+use sysinfo::System;
+
+#[derive(Clone, Serialize, Deserialize, Debug)]
+pub struct Spec {
+    pub id: String,
+    pub path: PathBuf,
+    pub task: Task,
+    pub backend: String,
+    pub idle: u64,
+}
+pub const MODES: [&str; 5] = ["Auto", "CPU", "CUDA", "NPU", "Hybrid"];
+pub const TASKS: [Task; 8] = [
+    Task::Chat,
+    Task::Embedding,
+    Task::Whisper,
+    Task::Speech,
+    Task::Detect,
+    Task::Image,
+    Task::Vlm,
+    Task::Tensor,
+];
+pub fn guess(path: &Path) -> Task {
+    let s = path
+        .file_name()
+        .unwrap_or_default()
+        .to_string_lossy()
+        .to_lowercase();
+    if path.join("openvino_vocoder.xml").exists() {
+        Task::Speech
+    } else if s.contains("whisper") || path.join("openvino_encoder_model.xml").exists() {
+        Task::Whisper
+    } else if s.contains("yolo") {
+        Task::Detect
+    } else if s.contains("embed") || s.contains("bge") || s.contains("minilm") {
+        Task::Embedding
+    } else if s.contains("tts") || s.contains("kokoro") || s.contains("speecht5") {
+        Task::Speech
+    } else if path.join("model_index.json").exists() {
+        Task::Image
+    } else if path.join("openvino_vision_embeddings_model.xml").exists() {
+        Task::Vlm
+    } else if s.ends_with(".onnx") || s.ends_with(".xml") {
+        Task::Tensor
+    } else {
+        Task::Chat
+    }
+}
+impl Spec {
+    pub fn from_path(path: PathBuf) -> Self {
+        let id = if path.is_dir() {
+            path.file_name()
+        } else {
+            path.file_stem()
+        }
+        .unwrap_or_default()
+        .to_string_lossy()
+        .replace(' ', "-");
+        Self {
+            task: guess(&path),
+            id,
+            path,
+            backend: "Auto".into(),
+            idle: 15,
+        }
+    }
+    fn gguf(&self) -> bool {
+        self.path
+            .extension()
+            .is_some_and(|v| v.eq_ignore_ascii_case("gguf"))
+    }
+    pub fn validate(&self) -> Result<()> {
+        ensure!(
+            !self.id.is_empty()
+                && self.id.len() <= 160
+                && !self.id.contains(['/', '\\'])
+                && !self.id.chars().any(char::is_control),
+            "Choose a valid local model ID"
+        );
+        ensure!(self.path.exists(), "Missing model");
+        ensure!(matches!(self.idle, 0 | 5 | 15 | 30), "Invalid idle timeout");
+        let ext = self
+            .path
+            .extension()
+            .unwrap_or_default()
+            .to_string_lossy()
+            .to_lowercase();
+        ensure!(
+            matches!(ext.as_str(), "gguf" | "onnx" | "xml")
+                || self.path.join("openvino_model.xml").is_file()
+                || self.path.join("openvino_encoder_model.xml").is_file()
+                || self.path.join("openvino_language_model.xml").is_file()
+                || self.path.join("model_index.json").is_file()
+                || self.path.join("openvino_text_encoder.xml").is_file(),
+            "Conversion required or incomplete model directory"
+        );
+        if self.gguf() {
+            ensure!(self.task == Task::Chat, "GGUF requires Chat")
+        }
+        Ok(())
+    }
+}
+#[derive(Clone, Debug)]
+pub struct Status {
+    pub phase: &'static str,
+    pub actual: String,
+    pub last: Instant,
+    pub latency: f64,
+    pub speed: f64,
+    pub load_ms: u64,
+    pub bytes: Option<u64>,
+    pub error: String,
+    pub calls: u64,
+    pub verified: bool,
+}
+impl Default for Status {
+    fn default() -> Self {
+        Self {
+            phase: "Unloaded",
+            actual: String::new(),
+            last: Instant::now(),
+            latency: 0.,
+            speed: 0.,
+            bytes: None,
+            load_ms: 0,
+            error: String::new(),
+            calls: 0,
+            verified: false,
+        }
+    }
+}
+pub fn remaining(idle: u64, elapsed: u64) -> Option<u64> {
+    (idle != 0).then(|| idle.saturating_mul(60).saturating_sub(elapsed))
+}
+enum Engine {
+    Native(Box<InferenceEngine>),
+    Ov(Session),
+}
+pub struct Slot {
+    pub spec: Mutex<Spec>,
+    pub status: Mutex<Status>,
+    pub pending: AtomicUsize,
+    engine: Mutex<Option<Engine>>,
+    accepting: AtomicBool,
+}
+impl Slot {
+    fn new(spec: Spec) -> Self {
+        Self {
+            spec: Mutex::new(spec),
+            engine: Mutex::new(None),
+            pending: AtomicUsize::new(0),
+            status: Mutex::new(Status::default()),
+            accepting: AtomicBool::new(false),
+        }
+    }
+    pub fn ready(&self) -> bool {
+        self.accepting.load(SeqCst)
+    }
+    pub fn snapshot(&self) -> Value {
+        let spec = self.spec.lock().unwrap().clone();
+        let s = self.status.lock().unwrap();
+        json!({"id":spec.id,"task":spec.task,"requested":spec.backend,"device":s.actual,"device_source":if s.actual.is_empty(){"unavailable"}else if spec.gguf(){"native_backend"}else if matches!(spec.task,Task::Tensor|Task::Detect){"execution_devices"}else{"pipeline_target"},"state":s.phase,"queued":self.pending.load(SeqCst).saturating_sub((s.phase=="Running") as usize),"latency_ms":s.latency,"tokens_per_second":s.speed,"load_ms":s.load_ms,"requests":s.calls,"idle_minutes":spec.idle,"remaining_seconds":if s.phase=="Ready"{remaining(spec.idle,s.last.elapsed().as_secs())}else{None},"npu_allocated_bytes":s.bytes,"validated":s.verified})
+    }
+    pub fn unload(&self, manual: bool) {
+        if manual {
+            self.accepting.store(false, SeqCst);
+            while self.pending.load(SeqCst) > 0 {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+        }
+        let Ok(mut engine) = (if manual {
+            Ok(self.engine.lock().unwrap())
+        } else {
+            self.engine.try_lock()
+        }) else {
+            return;
+        };
+        let spec = self.spec.lock().unwrap().clone();
+        let mut s = self.status.lock().unwrap();
+        if !manual
+            && (self.pending.load(SeqCst) > 0
+                || s.phase != "Ready"
+                || remaining(spec.idle, s.last.elapsed().as_secs()) != Some(0))
+        {
+            return;
+        }
+        if manual {
+            self.accepting.store(false, SeqCst);
+        }
+        s.phase = if manual { "Unloaded" } else { "Sleeping" };
+        s.bytes = None;
+        if manual {
+            s.actual.clear();
+            s.verified = false;
+        }
+        *engine = None
+    }
+}
+pub struct Manager {
+    pub home: PathBuf,
+    pub rt: Runtime,
+    pub devices: Mutex<Value>,
+    pub slots: Mutex<BTreeMap<String, Arc<Slot>>>,
+    npu: Mutex<()>,
+    files: Mutex<()>,
+}
+struct Count<'a>(&'a AtomicUsize);
+impl Drop for Count<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, SeqCst);
+    }
+}
+impl Manager {
+    pub fn open(home: PathBuf, rt: Runtime) -> Result<Arc<Self>> {
+        let file = home.join("models.json");
+        let list: Vec<Spec> = if file.exists() {
+            serde_json::from_slice(&fs::read(file)?)?
+        } else {
+            vec![]
+        };
+        let db = Arc::new(Self {
+            slots: Mutex::new(
+                list.into_iter()
+                    .map(|v| (v.id.clone(), Arc::new(Slot::new(v))))
+                    .collect(),
+            ),
+            home,
+            rt,
+            devices: Mutex::new(Value::Null),
+            npu: Mutex::new(()),
+            files: Mutex::new(()),
+        });
+        let weak = Arc::downgrade(&db);
+        std::thread::spawn(move || loop {
+            std::thread::sleep(Duration::from_secs(1));
+            let Some(m) = weak.upgrade() else { break };
+            for s in m.list() {
+                s.unload(false)
+            }
+        });
+        Ok(db)
+    }
+    pub fn probe(&self) -> Value {
+        let mut d = self.devices.lock().unwrap();
+        if d.is_null() {
+            *d = self
+                .rt
+                .probe()
+                .unwrap_or_else(|e| json!({"error":e.to_string()}));
+        }
+        d.clone()
+    }
+    pub fn list(&self) -> Vec<Arc<Slot>> {
+        self.slots.lock().unwrap().values().cloned().collect()
+    }
+    pub fn get(&self, id: &str) -> Result<Arc<Slot>> {
+        self.slots
+            .lock()
+            .unwrap()
+            .get(id)
+            .cloned()
+            .context("Unknown model ID")
+    }
+    pub fn register(&self, spec: Spec) -> Result<Arc<Slot>> {
+        spec.validate()?;
+        let _guard = self.files.lock().unwrap();
+        let mut slots = self.slots.lock().unwrap();
+        let slot = if let Some(old) = slots.get(&spec.id) {
+            ensure!(
+                !old.ready() && old.engine.try_lock().is_ok(),
+                "Unload before editing this model"
+            );
+            ensure!(
+                old.spec.lock().unwrap().path == spec.path,
+                "Choose another model ID"
+            );
+            *old.spec.lock().unwrap() = spec;
+            old.clone()
+        } else {
+            let id = spec.id.clone();
+            let x = Arc::new(Slot::new(spec));
+            slots.insert(id, x.clone());
+            x
+        };
+        let models: Vec<_> = slots
+            .values()
+            .map(|s| s.spec.lock().unwrap().clone())
+            .collect();
+        let tmp = self.home.join("models.json.tmp");
+        fs::write(&tmp, serde_json::to_vec_pretty(&models)?)?;
+        fs::rename(tmp, self.home.join("models.json"))?;
+        Ok(slot)
+    }
+    fn build(&self, s: &Spec) -> Result<(Engine, String)> {
+        s.validate()?;
+        let mut sys = System::new();
+        sys.refresh_memory();
+        let free = sys.available_memory();
+        let mode = s.backend.to_ascii_uppercase();
+        if s.gguf() {
+            let b = match mode.as_str() {
+                "CUDA" if cfg!(feature = "cuda") => BackendType::Cuda,
+                "AUTO" | "CPU" | "CPU-SIMD" => BackendType::CpuSimd,
+                _ => bail!("Native GGUF supports CPU or CUDA only"),
+            };
+            let mut e = InferenceEngine::new(Some(InferenceConfig {
+                backend: b,
+                max_seq_len: 2048,
+                ..Default::default()
+            }));
+            ensure!(
+                fs::metadata(&s.path)?.len() < free,
+                "Insufficient available RAM"
+            );
+            e.load_model(&s.path)?;
+            return Ok((
+                Engine::Native(Box::new(e)),
+                if b == BackendType::Cuda {
+                    "CUDA"
+                } else {
+                    "CPU"
+                }
+                .into(),
+            ));
+        }
+        let weights = if s.path.is_dir() {
+            fs::read_dir(&s.path)?
+                .flatten()
+                .filter_map(|e| e.metadata().ok())
+                .map(|m| m.len())
+                .sum()
+        } else {
+            fs::metadata(&s.path)?.len()
+        };
+        let d = self.probe();
+        let available = d["NPU"]["NPU_DEVICE_TOTAL_MEM_SIZE"]
+            .as_u64()
+            .unwrap_or(free)
+            .min(free);
+        let available =
+            available.saturating_sub(d["NPU"]["NPU_DEVICE_ALLOC_MEM_SIZE"].as_u64().unwrap_or(0));
+        // Avoid long, unsupported compiles for CPU-oriented generative exports.
+        let prefer_npu = !d["NPU"].is_null()
+            && weights < available
+            && !matches!(s.task, Task::Image | Task::Vlm | Task::Speech);
+        let choices = match mode.as_str() {
+            "AUTO" if prefer_npu => vec!["NPU", "CPU"],
+            "AUTO" => vec!["CPU"],
+            "CUDA" => {
+                bail!("CUDA uses the native GGUF engine. Select an OpenVINO device for this model.")
+            }
+            _ => vec![mode.as_str()],
+        };
+        let mut errors = Vec::new();
+        for dev in choices {
+            match self.rt.load(&s.path, s.task, dev) {
+                Ok(ov) => {
+                    let actual = ov.info["devices"]
+                        .as_array()
+                        .context("Missing device report")?
+                        .iter()
+                        .filter_map(|x| x.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" + ");
+                    return Ok((Engine::Ov(ov), actual));
+                }
+                Err(e) => errors.push(format!("{dev}: {e}")),
+            }
+        }
+        bail!("{}", errors.join(" / "))
+    }
+    fn install(&self, slot: &Slot, engine: &mut Option<Engine>) -> Result<()> {
+        let spec = slot.spec.lock().unwrap().clone();
+        let start = Instant::now();
+        {
+            let mut st = slot.status.lock().unwrap();
+            st.phase = "Loading";
+            st.error.clear();
+        }
+        let result = self.build(&spec);
+        let mut st = slot.status.lock().unwrap();
+        match result {
+            Ok((new, actual)) => {
+                *engine = Some(new);
+                *st = Status {
+                    actual,
+                    phase: "Ready",
+                    load_ms: start.elapsed().as_millis() as u64,
+                    ..Default::default()
+                };
+                Ok(())
+            }
+            Err(e) => {
+                st.phase = if engine.is_some() { "Ready" } else { "Failed" };
+                st.error = e.to_string();
+                Err(e)
+            }
+        }
+    }
+    pub fn load(&self, slot: &Slot) -> Result<()> {
+        let mut e = slot.engine.lock().unwrap();
+        self.install(slot, &mut e)?;
+        slot.accepting.store(true, SeqCst);
+        Ok(())
+    }
+    pub fn infer(
+        &self,
+        slot: &Slot,
+        mut data: Value,
+        mut emit: impl FnMut(&str) -> bool,
+    ) -> Result<Value> {
+        ensure!(data.is_object(), "Expected a JSON object");
+        let previous = slot.pending.fetch_add(1, SeqCst);
+        let _count = Count(&slot.pending);
+        ensure!(previous < 16, "Model queue full");
+        ensure!(slot.ready(), "Model is unloaded. Load it first.");
+        let mut engine = slot.engine.lock().unwrap();
+        if engine.is_none() {
+            self.install(slot, &mut engine)?
+        }
+        let actual = slot.status.lock().unwrap().actual.clone();
+        let _device = if actual.contains("NPU") {
+            Some(self.npu.lock().unwrap())
+        } else {
+            None
+        };
+        {
+            let mut st = slot.status.lock().unwrap();
+            st.phase = "Running";
+            st.error.clear();
+        }
+        let started = Instant::now();
+        let result = match engine.as_mut().unwrap() {
+            Engine::Ov(w) => {
+                if slot.spec.lock().unwrap().task == Task::Vlm && data["prompt"].is_null() {
+                    data["prompt"] = data["messages"]
+                        .as_array()
+                        .and_then(|a| a.last())
+                        .map(|m| m["content"].clone())
+                        .unwrap_or(Value::Null)
+                }
+                w.stream(data, &mut emit)
+            }
+            Engine::Native(e) => native(e, &data, emit),
+        };
+        let task = slot.spec.lock().unwrap().task;
+        let mut s = slot.status.lock().unwrap();
+        s.phase = "Ready";
+        s.last = Instant::now();
+        s.calls += 1;
+        s.latency = started.elapsed().as_secs_f64() * 1000.;
+        match &result {
+            Ok(v) => {
+                s.verified = match task {
+                    Task::Chat | Task::Vlm | Task::Whisper => {
+                        v["text"].as_str().is_some_and(|t| !t.is_empty())
+                    }
+                    Task::Embedding => v["vectors"][0].as_array().is_some_and(|a| !a.is_empty()),
+                    Task::Detect => v["objects"].is_array(),
+                    Task::Tensor => v["outputs"].is_array(),
+                    Task::Speech => v["audio"].is_string(),
+                    Task::Image => v["image"].is_string(),
+                };
+                s.speed = v["tokens"].as_f64().unwrap_or(0.) * 1000. / s.latency.max(0.001);
+                s.bytes = v["allocated"].as_u64();
+            }
+            Err(e) => {
+                s.error = e.to_string();
+            }
+        }
+        result
+    }
+}
+fn native(e: &mut InferenceEngine, v: &Value, mut emit: impl FnMut(&str) -> bool) -> Result<Value> {
+    let tok = e.tokenizer.clone().context("Missing tokenizer")?;
+    let text = if let Some(a) = v["messages"].as_array() {
+        tok.try_render_chat_messages(
+            a.iter().map(|m| {
+                (
+                    m["role"].as_str().unwrap_or("user"),
+                    m["content"].as_str().unwrap_or(""),
+                )
+            }),
+            true,
+        )
+        .map_err(anyhow::Error::msg)?
+    } else {
+        v["prompt"].as_str().unwrap_or("").to_owned()
+    };
+    let tokens = tok.try_encode(&text).map_err(anyhow::Error::msg)?;
+    let cfg = GenerationConfig {
+        temperature: 0.,
+        max_tokens: v["max_tokens"].as_u64().unwrap_or(128).clamp(1, 2048) as usize,
+        ..Default::default()
+    };
+    let mut session = e.start_session(&tokens, &cfg).map_err(anyhow::Error::msg)?;
+    let mut output = String::new();
+    while !session.finished {
+        e.step_session(&mut session).map_err(anyhow::Error::msg)?;
+        let now = tok
+            .try_decode(session.visible_output())
+            .map_err(anyhow::Error::msg)?;
+        if let Some(chunk) = now.strip_prefix(&output) {
+            if !chunk.is_empty() && !now.ends_with('\u{fffd}') {
+                if !emit(chunk) {
+                    break;
+                }
+                output = now;
+            }
+        }
+    }
+    Ok(json!({"text":output,"tokens":session.visible_output().len()}))
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn retention_is_independent() {
+        assert_eq!(remaining(0, 5000), None);
+        assert_eq!(remaining(5, 299), Some(1));
+        assert_eq!(remaining(15, 301), Some(599));
+        assert_eq!(remaining(30, 1801), Some(0));
+        let a = Slot::new(Spec::from_path("test.onnx".into()));
+        a.accepting.store(true, SeqCst);
+        {
+            let mut status = a.status.lock().unwrap();
+            status.phase = "Ready";
+            status.last = Instant::now() - Duration::from_secs(901);
+        }
+        a.pending.store(1, SeqCst);
+        a.unload(false);
+        assert_eq!(a.snapshot()["state"], "Ready");
+        a.pending.store(0, SeqCst);
+        a.unload(false);
+        assert!(a.ready());
+        assert_eq!(a.snapshot()["state"], "Sleeping");
+        a.unload(true);
+        assert!(!a.ready());
+        assert_eq!(a.snapshot()["state"], "Unloaded");
+    }
+    #[test]
+    fn strict_gguf_cannot_route_to_npu() -> Result<()> {
+        let d = tempfile::tempdir()?;
+        let p = d.path().join("model.gguf");
+        fs::write(&p, b"")?;
+        let mut s = Spec::from_path(p);
+        s.backend = "NPU".into();
+        let db = Manager::open(d.path().into(), Runtime::new("missing"))?;
+        let model = db.register(s)?;
+        assert!(db.load(&model).is_err());
+        assert_eq!(model.snapshot()["state"], "Failed");
+        assert!(!model.ready());
+        Ok(())
+    }
+}

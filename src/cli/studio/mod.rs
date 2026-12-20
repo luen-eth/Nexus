@@ -1,0 +1,158 @@
+//! Windows application entry points. All clients share one registry.
+use anyhow::{bail, ensure, Context, Result};
+use clap::Parser;
+use manager::{Manager, Slot, Spec, MODES};
+use nexus_npu::{Runtime, Task};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::{
+    fs,
+    future::IntoFuture,
+    path::{Path, PathBuf},
+    sync::{atomic::AtomicBool, Arc, Mutex},
+    time::{Duration, Instant},
+};
+mod api;
+mod hub;
+mod manager;
+mod runtime;
+mod telemetry;
+mod ui;
+
+#[derive(Parser)]
+#[command(
+    name = "nexus",
+    version,
+    about = "Nexus Desktop and local model server",
+    after_help = "Actions include desktop, probe, register, infer, run and serve. See docs/windows.md for examples."
+)]
+struct Options {
+    #[arg(default_value = "desktop")]
+    action: String,
+    #[arg(long, short)]
+    model: Option<PathBuf>,
+    #[arg(long)]
+    id: Option<String>,
+    #[arg(long, default_value = "Auto")]
+    backend: String,
+    #[arg(long)]
+    task: Option<String>,
+    #[arg(long, default_value_t = 15)]
+    idle: u64,
+    #[arg(long, default_value_t = 8080)]
+    port: u16,
+    #[arg(long)]
+    lan: Option<std::net::SocketAddr>,
+    #[arg(long)]
+    cert: Option<PathBuf>,
+    #[arg(long)]
+    key: Option<PathBuf>,
+    #[arg(long, short)]
+    prompt: Option<String>,
+    #[arg(long)]
+    input: Option<PathBuf>,
+    #[arg(long, short = 'n', default_value_t = 128)]
+    max_tokens: u32,
+    #[arg(long)]
+    load: Vec<String>,
+}
+pub fn matches() -> bool {
+    let args: Vec<_> = std::env::args().collect();
+    match args.get(1).map(String::as_str) {
+        None | Some("desktop" | "serve" | "probe" | "register" | "infer") => true,
+        Some("run") => args.iter().enumerate().any(|(idx, s)| {
+            let (key, value) = s.split_once('=').unwrap_or_else(|| {
+                (
+                    s.as_str(),
+                    args.get(idx + 1).map(String::as_str).unwrap_or(""),
+                )
+            });
+            match key {
+                "--task" | "--id" | "--input" => true,
+                "--backend" => matches!(value.to_ascii_lowercase().as_str(), "npu" | "hybrid"),
+                "--model" | "-m" => {
+                    Path::new(value).is_dir()
+                        || value.to_ascii_lowercase().ends_with(".onnx")
+                        || value.to_ascii_lowercase().ends_with(".xml")
+                }
+                _ => false,
+            }
+        }),
+        _ => false,
+    }
+}
+pub async fn start() -> Result<()> {
+    let opts = Options::parse();
+    let home = runtime::app_home()?;
+    let rt = Runtime::new(runtime::python(&home)?);
+    let db = Manager::open(home, rt)?;
+    if opts.action == "probe" {
+        println!("{}", db.probe());
+        return Ok(());
+    }
+    let mut slot = None;
+    if let Some(path) = opts.model {
+        let mut s = Spec::from_path(std::path::absolute(path)?);
+        s.backend = opts.backend;
+        s.idle = opts.idle;
+        if let Some(id) = opts.id {
+            s.id = id
+        }
+        if let Some(task) = opts.task {
+            s.task = serde_json::from_value(json!(task.to_lowercase()))?
+        }
+        let id = s.id.clone();
+        let x = db.register(s)?;
+        if opts.action == "register" {
+            println!("{id}");
+            return Ok(());
+        }
+        db.load(&x)?;
+        slot = Some(x);
+    } else if let Some(id) = opts.id {
+        let x = db.get(&id)?;
+        db.load(&x)?;
+        slot = Some(x);
+    }
+    for id in opts.load {
+        let x = db.get(&id)?;
+        db.load(&x)?;
+    }
+    let cfg = api::Server {
+        port: opts.port,
+        lan: opts.lan,
+        cert: opts.cert,
+        key: opts.key,
+        ..Default::default()
+    };
+    match opts.action.as_str() {
+        "run" | "infer" => {
+            let x = slot.context("Specify --model or --id")?;
+            let v = if let Some(path) = opts.input {
+                serde_json::from_slice(&fs::read(path)?)?
+            } else {
+                let text = opts
+                    .prompt
+                    .context("Pass --prompt or a JSON --input file")?;
+                json!({"prompt":text,"input":text,"max_tokens":opts.max_tokens})
+            };
+            let out = db.infer(&x, v, |_| true)?;
+            println!("{}", json!({"output":out,"model":x.snapshot()}));
+            Ok(())
+        }
+        "serve" => {
+            ensure!(
+                std::env::var("NEXUS_API_KEY").is_ok() && std::env::var("NEXUS_ADMIN_KEY").is_ok(),
+                "Set NEXUS_API_KEY and NEXUS_ADMIN_KEY before serving"
+            );
+            let (tx, rx) = tokio::sync::oneshot::channel();
+            tokio::spawn(async move {
+                let _ = tokio::signal::ctrl_c().await;
+                let _ = tx.send(());
+            });
+            api::serve(db, cfg, rx, || {}).await
+        }
+        "desktop" => ui::open(db, cfg),
+        _ => bail!("Specify a model with --model"),
+    }
+}
