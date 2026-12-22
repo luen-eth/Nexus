@@ -485,6 +485,7 @@ impl App {
                 choices.push(("Chat", chat));
                 if cfg!(windows) {
                     choices.push(("Chat", "OpenVINO/gemma-4-E2B-it-int4-cw-ov"));
+                    choices.push(("Chat", hub::GEMMA_12B));
                     choices.push(("Chat", "OpenVINO/LFM2.5-1.2B-Instruct-int4-gq-ov"));
                 }
                 for (kind, repo) in choices {

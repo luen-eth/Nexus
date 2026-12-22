@@ -1,6 +1,6 @@
 # Nexus for Windows
 
-[Download the Windows x64 beta](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.14) · [Hardware results](windows-validation.md) · [Rust NPU library](https://github.com/luen-eth/nexus-npu)
+[Download the Windows x64 beta](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.15) · [Hardware results](windows-validation.md) · [Rust NPU library](https://github.com/luen-eth/nexus-npu)
 
 ![Nexus beta.14 dashboard with example NPU and CUDA activity](assets/windows-dashboard.png)
 
@@ -146,7 +146,7 @@ The installer expects an unmodified Cargo executable and a runtime ZIP including
 To exercise the installer on a clean disposable Windows account, run the following command with a trusted local build. This installs twice into an isolated path, checks the registered model, probes devices, uninstalls and verifies user data retention.
 
 ```powershell
-py -3.12 packaging/windows/check_setup.py dist/Nexus-0.3.0-beta.14-Windows-x64-WebSetup.exe C:\fixtures\SmolLM2.gguf
+py -3.12 packaging/windows/check_setup.py dist/Nexus-0.3.0-beta.15-Windows-x64-WebSetup.exe C:\fixtures\SmolLM2.gguf
 ```
 
 ## Voice chat
@@ -155,5 +155,7 @@ Close Nexus and any Nexus MCP processes before upgrading. In Audio, choose Voice
 
 Allow desktop apps to use the microphone in Windows privacy settings. Select Start microphone, speak and choose Stop and send. Recording sends automatically after 60 seconds. Cancel or leave Audio to discard a recording. Select Text reply only to mute spoken replies.
 
+
+Gemma 4 12B is available under **Models → NPU → Chat** as an experimental [OpenVINO INT4 package](https://huggingface.co/OpenVINO/gemma-4-12B-it-int4-ov). The download is about 8 GB. Runtime memory use can be higher. NPU inference for this export has not been verified on hardware. The GPU catalog lists the separate GGUF version.
 
 Gemma 4 E2B is under **Models → NPU → Chat**. Use the OpenVINO INT4 channel-wise export. Choose Chat when importing for text or voice replies. NPU compatibility mode uses a consistent graph configuration for prompt processing and decoding. Test with `python packaging/windows/verify_gemma.py <exe> <model-directory>` on an Intel NPU. To use the same weights on CPU, import the folder again with a different ID and choose CPU. Check the reply device after changing models.

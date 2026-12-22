@@ -4,7 +4,7 @@
 
 Run AI models on your own computer. Chat with a model, transcribe speech, generate images or connect your tools to a local server.
 
-**[Download Windows x64 · v0.3.0-beta.14](https://github.com/luen-eth/Nexus/releases/download/v0.3.0-beta.14/Nexus-0.3.0-beta.14-Windows-x64-WebSetup.zip)** · [Release notes](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.14) · [Build for Apple Silicon](docs/macos.md) · [Linux desktop](docs/linux-desktop.md)
+**[Download Windows x64 · v0.3.0-beta.15](https://github.com/luen-eth/Nexus/releases/download/v0.3.0-beta.15/Nexus-0.3.0-beta.15-Windows-x64-WebSetup.zip)** · [Release notes](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.15) · [Build for Apple Silicon](docs/macos.md) · [Linux desktop](docs/linux-desktop.md)
 
 ![Nexus Chat in dark mode with saved conversations, a formatted Gemma response and controls for thinking and image attachments](docs/assets/windows-chat.png)
 

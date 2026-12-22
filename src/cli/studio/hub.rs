@@ -57,6 +57,33 @@ pub struct Entry {
     pub vram_mib: u64,
 }
 
+pub const GEMMA_12B: &str = "OpenVINO/gemma-4-12B-it-int4-ov";
+pub const GEMMA_12B_ID: &str = "Gemma-4-12B-IT-NPU";
+
+fn gemma_12b_profile(spec: &mut Spec) {
+    spec.backend = "NPU".into();
+    spec.task = Task::Chat;
+    spec.id = GEMMA_12B_ID.into();
+}
+
+#[cfg(windows)]
+#[test]
+fn gemma_12b_npu_catalog() -> Result<()> {
+    let rows = search("gemma 12b", Device::Npu)?;
+    assert!(rows.iter().any(|e| e.id == GEMMA_12B && e.category == Chat));
+    assert!(!search("gemma 12b", Device::Gpu)?
+        .iter()
+        .any(|e| e.id == GEMMA_12B));
+    let package = inspect(GEMMA_12B)?;
+    assert_eq!(package.size("OpenVINO package"), Some(8003221013));
+    let mut spec = Spec::from_path("gemma".into());
+    gemma_12b_profile(&mut spec);
+    assert_eq!(spec.task, Task::Chat);
+    assert_eq!(spec.backend, "NPU");
+    assert_eq!(spec.id, GEMMA_12B_ID);
+    Ok(())
+}
+
 pub fn catalog() -> Vec<Entry> {
     approved()
         .iter()
@@ -631,6 +658,9 @@ impl Package {
         {
             spec.backend = "NPU".into();
             spec.id = "Gemma-4-E2B-IT-NPU".into();
+        }
+        if cfg!(windows) && self.repo.eq_ignore_ascii_case(GEMMA_12B) {
+            gemma_12b_profile(&mut spec);
         }
         Ok(Installed(spec))
     }

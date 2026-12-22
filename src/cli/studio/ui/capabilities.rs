@@ -2,6 +2,7 @@ use super::*;
 
 pub(super) fn visual_repo(repo: &str) -> bool {
     [
+        hub::GEMMA_12B,
         "OpenVINO/Qwen3-VL-2B-Instruct-int4-ov",
         "OpenVINO/gemma-4-E2B-it-int4-cw-ov",
     ]
@@ -35,6 +36,7 @@ pub(super) fn thinking(spec: &Spec) -> bool {
     spec.path
         .join("openvino_text_embeddings_per_layer_model.xml")
         .is_file()
+        || (name.contains("gemma-4-12b-it-int4-ov") && visual_path(&spec.path))
         || (name.contains("qwen3-")
             && !name.contains("qwen3-vl")
             && spec.path.join("openvino_model.xml").is_file())

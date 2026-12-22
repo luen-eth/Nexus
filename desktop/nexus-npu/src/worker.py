@@ -78,9 +78,11 @@ def load(q):
             multimodal = (p / "openvino_text_embeddings_per_layer_model.xml").is_file()
             vision = (p / "openvino_vision_embeddings_model.xml").is_file()
             thinking_family = "gemma" if multimodal else None
-            if not vision and (p / "config.json").is_file():
+            if not multimodal and (p / "config.json").is_file():
                 config = json.loads((p / "config.json").read_text(encoding="utf-8"))
-                if config.get("model_type") == "qwen3":
+                if vision and config.get("model_type") == "gemma4_unified":
+                    thinking_family = "gemma"
+                elif not vision and config.get("model_type") == "qwen3":
                     thinking_family = "qwen3"
             cls = gen.VLMPipeline if task == "vlm" or multimodal or vision else gen.LLMPipeline
             prompt_limit = 1024 if multimodal or vision or task == "vlm" else 512

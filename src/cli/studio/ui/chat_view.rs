@@ -106,6 +106,9 @@ pub(super) fn heading(ui: &mut Ui, count: usize) -> bool {
 fn profile_labels(spec: &Spec) -> (String, String) {
     let mut name = chat_header::title_for(&spec.id);
     if let Some(base) = spec.id.strip_suffix(&format!("-{}", spec.backend)) {
+        if base.eq_ignore_ascii_case("gemma-4-12b-it") {
+            name = "Gemma 4 12B".into();
+        }
         if base.eq_ignore_ascii_case("gemma-4-e2b-it") {
             name = "Gemma 4 E2B".into();
         }

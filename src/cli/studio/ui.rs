@@ -493,6 +493,9 @@ mod history_tests {
     }
 }
 fn display_name(repo: &str, choice: &str) -> String {
+    if repo.eq_ignore_ascii_case(hub::GEMMA_12B) {
+        return chat_header::title_for(hub::GEMMA_12B_ID);
+    }
     if repo.eq_ignore_ascii_case("OpenVINO/gemma-4-E2B-it-int4-cw-ov") {
         return chat_header::title_for("Gemma-4-E2B-IT-NPU");
     }
@@ -606,6 +609,11 @@ mod workspace_tests {
     }
     #[test]
     fn catalog_titles_follow_chat() {
+        assert_eq!(
+            display_name(hub::GEMMA_12B, "OpenVINO package"),
+            "Gemma 4 12B  ·  NPU"
+        );
+        assert!(capabilities::visual_repo(hub::GEMMA_12B));
         assert_eq!(
             display_name("unsloth/gemma-4-12b-it-GGUF", "gemma-4-12b-it-Q4_K_M.gguf"),
             "Gemma 4 12B  ·  Q4_K_M"

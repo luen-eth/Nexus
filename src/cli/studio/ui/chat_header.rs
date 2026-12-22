@@ -8,6 +8,9 @@ pub(super) struct Model {
 
 // Keep custom profile IDs intact. Make common catalog filenames easier to scan.
 pub(super) fn title_for(id: &str) -> String {
+    if id == hub::GEMMA_12B_ID {
+        return "Gemma 4 12B  ·  NPU".into();
+    }
     if id == "Gemma-4-E2B-IT-NPU" {
         return "Gemma 4 E2B  ·  NPU".into();
     }

@@ -3,6 +3,22 @@ use image::ImageReader;
 use std::io::Cursor;
 type Progress = Mutex<(usize, usize)>;
 
+fn generation_stage(loading: bool, step: usize, total: usize) -> (String, Option<f32>) {
+    if loading {
+        return ("Loading and compiling model".into(), None);
+    }
+    if step == 0 || total == 0 {
+        return ("Processing prompt and first step".into(), None);
+    }
+    if step >= total {
+        return ("Decoding image".into(), None);
+    }
+    (
+        format!("Denoising • {step} / {total}"),
+        Some(step as f32 / total as f32),
+    )
+}
+
 #[derive(Default)]
 pub(super) struct Images {
     generate: bool,
@@ -232,13 +248,14 @@ impl App {
                             let spec = slot.spec.lock().unwrap().clone();
                             let state = slot.status.lock().unwrap().clone();
                             brand::show(ui, &spec.path, &spec.id);
-                            label(
-                                ui,
-                                execution(
-                                    &spec.backend,
-                                    if slot.ready() { &state.actual } else { "" },
-                                ),
-                            );
+                            if view.job.is_none() {
+                                let device = if slot.ready() {
+                                    execution(&spec.backend, &state.actual)
+                                } else {
+                                    format!("Target {}", spec.backend)
+                                };
+                                label(ui, device);
+                            }
                         }
                         if generate {
                             label(ui, "512 × 512 PNG   /   20 steps");
@@ -279,7 +296,9 @@ impl App {
                         ),
                         eg::StrokeKind::Outside,
                     );
-                    label(ui, "First generation may take several minutes");
+                    if view.job.is_none() {
+                        label(ui, "First generation may take several minutes");
+                    }
                 }
                 ui.horizontal_wrapped(|ui| {
                     if !generate && ui.button("Choose photo").clicked() {
@@ -371,25 +390,34 @@ impl App {
                     .started
                     .map(|t| t.elapsed().as_secs())
                     .unwrap_or_default();
-                let device = self
+                let (device, loading) = self
                     .db
                     .get(&view.model)
                     .map(|slot| {
                         let requested = slot.spec.lock().unwrap().backend.clone();
                         let s = slot.status.lock().unwrap();
-                        execution(&requested, &s.actual)
+                        if s.phase == "Loading" || !slot.ready() {
+                            (format!("Target {requested}"), true)
+                        } else {
+                            (execution(&requested, &s.actual), false)
+                        }
                     })
                     .unwrap_or_default();
-                let phase = if view.cancel.load(Ordering::Relaxed) {
-                    "Stopping after current step".to_string()
+                let cancelling = view.cancel.load(Ordering::Relaxed);
+                let (phase, fraction) = if cancelling {
+                    (
+                        if loading {
+                            "Stopping after model preparation"
+                        } else {
+                            "Stopping after current step"
+                        }
+                        .to_string(),
+                        None,
+                    )
                 } else if !generate {
-                    "Detecting objects".into()
-                } else if step == 0 {
-                    "Preparing model and first step".into()
-                } else if step >= total {
-                    "Decoding image".into()
+                    ("Detecting objects".into(), None)
                 } else {
-                    format!("Denoising • {step} / {total}")
+                    generation_stage(loading, step, total)
                 };
                 ui.horizontal_wrapped(|ui| {
                     ui.spinner();
@@ -398,14 +426,18 @@ impl App {
                         secs / 60,
                         secs % 60
                     ));
-                    if generate && (total == 0 || step < total) && ui.button("Cancel").clicked() {
+                    if generate
+                        && !cancelling
+                        && (total == 0 || step < total)
+                        && ui.button("Cancel").clicked()
+                    {
                         view.cancel.store(true, Ordering::Relaxed);
                     }
                 });
-                if generate {
-                    ui.add(
-                        eg::ProgressBar::new(step as f32 / total.max(1) as f32).show_percentage(),
-                    );
+                if let Some(value) = fraction {
+                    ui.add(eg::ProgressBar::new(value).show_percentage());
+                } else if generate && loading && !cancelling {
+                    label(ui, "OpenVINO prepares the model on the CPU. Accelerator use may stay at 0% until inference starts.");
                 }
                 ui.ctx().request_repaint_after(Duration::from_millis(200));
             }
@@ -428,6 +460,18 @@ impl App {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn generation_percent_requires_measured_steps() {
+        assert_eq!(generation_stage(true, 0, 0).1, None);
+        assert_ne!(
+            generation_stage(true, 0, 0).0,
+            generation_stage(false, 0, 0).0
+        );
+        assert_eq!(generation_stage(false, 0, 20).1, None);
+        assert_eq!(generation_stage(false, 1, 0).1, None);
+        assert_eq!(generation_stage(false, 7, 21).1, Some(1.0 / 3.0));
+        assert_eq!(generation_stage(false, 21, 21).1, None);
+    }
     #[test]
     fn preview_limits_and_modes() -> Result<()> {
         assert!(decode(b"not a photo").is_err());

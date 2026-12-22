@@ -175,6 +175,105 @@
     ]
   },
   {
+    "repo": "OpenVINO/gemma-4-12B-it-int4-ov",
+    "description": "Chat  /  Gemma 4 12B  /  INT4  /  Experimental NPU",
+    "rev": "8c01ef52dcdd15d7de6cfc07dcbeafdb4069cbde",
+    "choice": "OpenVINO package",
+    "vram_mib": 0,
+    "files": [
+      {
+        "rfilename": "chat_template.jinja",
+        "size": 18683,
+        "sha256": null
+      },
+      {
+        "rfilename": "config.json",
+        "size": 4337,
+        "sha256": null
+      },
+      {
+        "rfilename": "generation_config.json",
+        "size": 255,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_config.json",
+        "size": 1151,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_detokenizer.bin",
+        "size": 4413547,
+        "sha256": "461919bda7b546453e903052588c578e3e94e9e8215b7cec07cb00cb97459d13"
+      },
+      {
+        "rfilename": "openvino_detokenizer.xml",
+        "size": 30009,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_language_model.bin",
+        "size": 6886193364,
+        "sha256": "7a0af416fb375f25aa9e4d5a4d4240c5e07a0b8c572ae4b096e463607c9a54c6"
+      },
+      {
+        "rfilename": "openvino_language_model.xml",
+        "size": 5832177,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_text_embeddings_model.bin",
+        "size": 1007157256,
+        "sha256": "95e2c67d083c07ee76ee4b4acfb65ce199f60033e592afd65a66d68570d4b01e"
+      },
+      {
+        "rfilename": "openvino_text_embeddings_model.xml",
+        "size": 7121,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_tokenizer.bin",
+        "size": 17270350,
+        "sha256": "72cc61385a142c29a1ea37125b9d7a4c5775fe8386a5f6db1dd1108ea5ec1361"
+      },
+      {
+        "rfilename": "openvino_tokenizer.xml",
+        "size": 46978,
+        "sha256": null
+      },
+      {
+        "rfilename": "openvino_vision_embeddings_model.bin",
+        "size": 50033604,
+        "sha256": "bc50a09bf2e5ff0f31711fcc0450ffa4b2c4f2f0ef61fc7636c915081c8f3a78"
+      },
+      {
+        "rfilename": "openvino_vision_embeddings_model.xml",
+        "size": 37054,
+        "sha256": null
+      },
+      {
+        "rfilename": "preprocessor_config.json",
+        "size": 383,
+        "sha256": null
+      },
+      {
+        "rfilename": "processor_config.json",
+        "size": 1382,
+        "sha256": null
+      },
+      {
+        "rfilename": "tokenizer.json",
+        "size": 32169626,
+        "sha256": "cc8d3a0ce36466ccc1278bf987df5f71db1719b9ca6b4118264f45cb627bfe0f"
+      },
+      {
+        "rfilename": "tokenizer_config.json",
+        "size": 3736,
+        "sha256": null
+      }
+    ]
+  },
+  {
     "repo": "OpenVINO/Qwen2.5-1.5B-Instruct-int4-ov",
     "description": "Chat  /  INT4",
     "rev": "4d14c299e35d8b74e3471f9e92bd1377fae50736",
