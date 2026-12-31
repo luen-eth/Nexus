@@ -23,6 +23,11 @@ def send(**fields):
     print("@nexus " + json.dumps(fields, allow_nan=False), flush=True)
 
 
+def load_progress(stage, completed, total, *, weights=False):
+    # One-way notifications. Unlike text chunks they never wait for a reply.
+    send(load_progress={"stage": stage, "completed": completed, "total": total, "bytes": weights})
+
+
 def memory():
     try:
         return core.get_property("NPU", "NPU_DEVICE_ALLOC_MEM_SIZE")
@@ -52,6 +57,7 @@ def load(q):
     if device == "HYBRID" and task not in ("image", "tensor", "detect"):
         raise ValueError("Hybrid requires a supported image pipeline or an IR/ONNX graph")
     if task in ("tensor", "detect"):
+        load_progress("Reading graph", 0, 2)
         if p.is_dir():
             p = p / "openvino_model.xml"
         if p.suffix.lower() not in (".xml", ".onnx"):
@@ -67,6 +73,7 @@ def load(q):
             ):
                 shape[0] = 1
                 graph.reshape(shape)
+        load_progress("Compiling graph", 1, 2)
         pipe = core.compile_model(graph, target)
         devices = pipe.get_property("EXECUTION_DEVICES")
         if device == "NPU" and not all(d.startswith("NPU") for d in devices):
@@ -89,6 +96,13 @@ def load(q):
             opt = {"MAX_PROMPT_LEN": prompt_limit, "MIN_RESPONSE_LEN": 128} if device == "NPU" else {}
             if device == "NPU" and thinking_family:
                 opt["MIN_RESPONSE_LEN"] = 1536
+            if (device == "NPU" and thinking_family == "gemma" and not multimodal
+                    and str(core.get_property("NPU", "DEVICE_ARCHITECTURE")) == "3720"):
+                pipe = Gemma3720(p, core)
+                vision = False
+                thinking_family = None
+                return {"task": task, "devices": ["NPU", "CPU"], "allocated": memory(),
+                        "device_source": "execution_devices", "projection_graphs": len(pipe.kernels)}
             if device == "NPU" and multimodal:
                 # Keep Gemma 4 prefill and decode on the same NPU graph strategy.
                 # With the default partitioning, even the first token can be corrupt
@@ -97,18 +111,24 @@ def load(q):
                            NPUW_LLM_OPTIMIZE_FP8="NO", NPUW_ONLINE_PIPELINE="NONE",
                            NPUW_LLM_PROPAGATE_SLICE_UP="NO",
                            NPUW_LLM_ENABLE_SWA_KV_CACHE_SHRINK="NO")
+            load_progress("Compiling pipeline", 1, 2)
             pipe = cls(p, device, **opt)
         elif task == "embedding":
+            load_progress("Compiling pipeline", 1, 2)
             pipe = gen.TextEmbeddingPipeline(p, device, normalize=True, max_length=128)
         elif task == "whisper":
+            load_progress("Compiling pipeline", 1, 2)
             pipe = gen.WhisperPipeline(p, device)
         elif task == "speech":
+            load_progress("Compiling pipeline", 1, 2)
             pipe = gen.Text2SpeechPipeline(p, device)
         elif task == "image":
+            load_progress("Reading pipeline", 0, 2)
             pipe = gen.Text2ImagePipeline(p)
             devices = ["CPU", "NPU", "CPU"] if device == "HYBRID" else [device]
             if "NPU" in devices:
                 pipe.reshape(1, 512, 512, 7.5)
+            load_progress("Compiling pipeline", 1, 2)
             pipe.compile(*devices)
         else:
             raise ValueError("Unsupported task")
@@ -230,6 +250,8 @@ def fit_history(messages, thinking, has_image):
 
 
 def infer(q):
+    if "Gemma3720" in globals() and isinstance(pipe, Gemma3720):
+        return pipe.reply(q)
     if device != "NPU" or task not in ("chat", "vlm"):
         return generate(q)
     messages = q.get("messages") or []

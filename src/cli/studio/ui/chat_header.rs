@@ -6,6 +6,20 @@ pub(super) struct Model {
     pub phase: &'static str,
 }
 
+impl Model {
+    pub fn direct_text_only(&self) -> bool {
+        self.device == "NPU + CPU" && self.spec.task == Task::Chat
+    }
+
+    pub fn vision(&self) -> bool {
+        !self.direct_text_only() && capabilities::vision(&self.spec)
+    }
+
+    pub fn thinking(&self) -> bool {
+        !self.direct_text_only() && capabilities::thinking(&self.spec)
+    }
+}
+
 // Keep custom profile IDs intact. Make common catalog filenames easier to scan.
 pub(super) fn title_for(id: &str) -> String {
     if id == hub::GEMMA_12B_ID {
@@ -51,10 +65,10 @@ fn status(ui: &mut Ui, model: &Model, busy: bool) {
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 7.;
         ui.add_space(5.);
-        if capabilities::thinking(&model.spec) {
+        if model.thinking() {
             capabilities::brain(ui);
         }
-        if capabilities::vision(&model.spec) {
+        if model.vision() {
             capabilities::eye(ui);
         }
         let (dot, _) = ui.allocate_exact_size(Vec2::splat(8.), eg::Sense::hover());
@@ -125,7 +139,7 @@ pub(super) fn show(ui: &mut Ui, models: &[Model], selected: &mut String, busy: b
                             for m in models {
                                 let id = &m.spec.id;
                                 ui.horizontal(|ui| {
-                                    if capabilities::vision(&m.spec) {
+                                    if m.vision() {
                                         capabilities::eye(ui);
                                     }
                                     if ui

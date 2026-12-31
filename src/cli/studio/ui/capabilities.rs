@@ -428,6 +428,47 @@ mod tests {
         Ok(())
     }
     #[test]
+    #[ignore = "Requires Intel NPU, NEXUS_PYTHON and NEXUS_TEST_GEMMA_12B"]
+    fn gemma_12b_npu_replies() -> Result<()> {
+        let path =
+            PathBuf::from(std::env::var_os("NEXUS_TEST_GEMMA_12B").context("Set model folder")?);
+        let config: Value = serde_json::from_slice(&fs::read(path.join("config.json"))?)?;
+        assert_eq!(config["model_type"], "gemma4_unified");
+        let start = Instant::now();
+        let mut session = Runtime::default().load(path, Task::Chat, "NPU")?;
+        assert_eq!(session.info["devices"], json!(["NPU", "CPU"]));
+        println!(
+            "Loaded in {:?}, worker {}, {:?}",
+            start.elapsed(),
+            session.pid(),
+            session.info
+        );
+        for (question, expected) in [
+            (
+                "What is the capital of France? Reply with one word.",
+                "paris",
+            ),
+            (
+                "Türkiye'nin başkenti neresidir? Tek kelimeyle cevap ver.",
+                "ankara",
+            ),
+            ("What is 17 plus 26? Reply only with the result.", "43"),
+        ] {
+            let answer = session.infer(json!({
+                "messages":[{"role":"user","content":question}],
+                "max_tokens":32,"fit_history":true
+            }))?;
+            println!("{question} {answer}");
+            assert!(answer["allocated"].as_u64().unwrap_or_default() > 0);
+            assert!(answer["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_lowercase()
+                .contains(expected));
+        }
+        Ok(())
+    }
+    #[test]
     fn vision_requires_a_visual_export() {
         let dir = tempfile::tempdir().unwrap();
         let mut s = Spec::from_path(dir.path().to_owned());

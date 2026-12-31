@@ -3,7 +3,7 @@ use super::*;
 use nexus::backend::BackendType;
 #[cfg(not(windows))]
 use nexus::engine::{GenerationConfig, InferenceConfig, InferenceEngine};
-use nexus_npu::{Runtime, Session, Task};
+use nexus_npu::{LoadProgress, Runtime, Session, Task};
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
 use sysinfo::System;
@@ -153,6 +153,7 @@ impl Spec {
 #[derive(Clone, Debug)]
 pub struct Status {
     pub phase: &'static str,
+    pub loading: Option<LoadProgress>,
     pub actual: String,
     pub last: Instant,
     pub latency: f64,
@@ -167,6 +168,7 @@ impl Default for Status {
     fn default() -> Self {
         Self {
             phase: "Unloaded",
+            loading: None,
             actual: String::new(),
             last: Instant::now(),
             latency: 0.,
@@ -177,6 +179,16 @@ impl Default for Status {
             calls: 0,
             verified: false,
         }
+    }
+}
+impl Status {
+    fn start_progress(&mut self, stage: &str) {
+        self.loading = Some(LoadProgress {
+            stage: stage.to_owned(),
+            completed: 0,
+            total: 2,
+            bytes: false,
+        });
     }
 }
 pub fn remaining(idle: u64, elapsed: u64) -> Option<u64> {
@@ -214,7 +226,12 @@ impl Slot {
     pub fn snapshot(&self) -> Value {
         let spec = self.spec.lock().unwrap().clone();
         let s = self.status.lock().unwrap();
-        json!({"id":spec.id,"task":spec.task,"requested":spec.backend,"device":s.actual,"device_source":if s.actual.is_empty(){"unavailable"}else if spec.gguf(){"native_backend"}else if matches!(spec.task,Task::Tensor|Task::Detect){"execution_devices"}else{"pipeline_target"},"state":s.phase,"queued":self.pending.load(SeqCst).saturating_sub((s.phase=="Running") as usize),"latency_ms":s.latency,"tokens_per_second":s.speed,"load_ms":s.load_ms,"requests":s.calls,"idle_minutes":spec.idle,"remaining_seconds":if s.phase=="Ready"{remaining(spec.idle,s.last.elapsed().as_secs())}else{None},"npu_allocated_bytes":s.bytes,"validated":s.verified})
+        let mut data = json!({"id":spec.id,"task":spec.task,"requested":spec.backend,"device":s.actual,"device_source":if s.actual.is_empty(){"unavailable"}else if spec.gguf(){"native_backend"}else if s.actual=="NPU + CPU" || matches!(spec.task,Task::Tensor|Task::Detect){"execution_devices"}else{"pipeline_target"},"state":s.phase,"queued":self.pending.load(SeqCst).saturating_sub((s.phase=="Running") as usize),"latency_ms":s.latency,"tokens_per_second":s.speed,"load_ms":s.load_ms,"requests":s.calls,"idle_minutes":spec.idle,"remaining_seconds":if s.phase=="Ready"{remaining(spec.idle,s.last.elapsed().as_secs())}else{None},"npu_allocated_bytes":s.bytes,"validated":s.verified});
+        if let Some(progress) = &s.loading {
+            data["load_percent"] = json!(progress.percent());
+            data["load_stage"] = json!(progress.stage);
+        }
+        data
     }
     pub fn unload(&self, manual: bool) {
         if manual {
@@ -374,7 +391,7 @@ impl Manager {
         fs::rename(tmp, self.home.join("models.json"))?;
         Ok(slot)
     }
-    fn build(&self, s: &Spec) -> Result<(Engine, String)> {
+    fn build(&self, s: &Spec, status: &Mutex<Status>) -> Result<(Engine, String)> {
         s.validate()?;
         let mut sys = System::new();
         sys.refresh_memory();
@@ -468,7 +485,14 @@ impl Manager {
         };
         let mut errors = Vec::new();
         for dev in choices {
-            match self.rt.load(&s.path, s.task, dev) {
+            // Do not keep a percentage from a failed Auto attempt on another device.
+            status
+                .lock()
+                .unwrap()
+                .start_progress(&format!("Starting {dev} runtime"));
+            match self.rt.load_with_progress(&s.path, s.task, dev, |update| {
+                status.lock().unwrap().loading = Some(update);
+            }) {
                 Ok(ov) => {
                     let actual = ov.info["devices"]
                         .as_array()
@@ -490,13 +514,17 @@ impl Manager {
         {
             let mut st = slot.status.lock().unwrap();
             st.phase = "Loading";
+            st.loading = None;
+            if !spec.gguf() {
+                st.start_progress("Checking model");
+            }
             st.error.clear();
         }
         #[cfg(windows)]
         if spec.gguf() {
             *engine = None;
         }
-        let result = self.build(&spec);
+        let result = self.build(&spec, &slot.status);
         let mut st = slot.status.lock().unwrap();
         match result {
             Ok((new, actual)) => {
@@ -514,6 +542,7 @@ impl Manager {
                     slot.accepting.store(false, SeqCst);
                 }
                 st.phase = if engine.is_some() { "Ready" } else { "Failed" };
+                st.loading = None;
                 st.error = e.to_string();
                 Err(e)
             }

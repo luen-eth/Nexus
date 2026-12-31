@@ -36,6 +36,23 @@ impl Task {
 pub struct Runtime {
     python: PathBuf,
 }
+/// Work reported by a loader, separate from generated text and its acknowledgements.
+#[derive(Clone, Debug, Deserialize)]
+pub struct LoadProgress {
+    pub stage: String,
+    pub completed: u64,
+    pub total: u64,
+    #[serde(default)]
+    pub bytes: bool,
+}
+
+impl LoadProgress {
+    /// Reserve 100% for the final successful response from the worker.
+    pub fn percent(&self) -> u8 {
+        (u128::from(self.completed) * 100 / u128::from(self.total.max(1))).min(99) as u8
+    }
+}
+
 impl Runtime {
     pub fn new(python: impl Into<PathBuf>) -> Self {
         Self {
@@ -47,6 +64,15 @@ impl Runtime {
         w.call(&json!({"op":"probe"}), |_| true)
     }
     pub fn load(&self, path: impl AsRef<Path>, task: Task, device: &str) -> Result<Session> {
+        self.load_with_progress(path, task, device, |_| {})
+    }
+    pub fn load_with_progress(
+        &self,
+        path: impl AsRef<Path>,
+        task: Task,
+        device: &str,
+        on_progress: impl FnMut(LoadProgress),
+    ) -> Result<Session> {
         ensure!(
             task.enabled(),
             "Module for {task:?} was not enabled at build time"
@@ -58,9 +84,10 @@ impl Runtime {
         let p = path.as_ref();
         ensure!(p.exists(), "Model does not exist");
         let mut w = Session::spawn(&self.python)?;
-        w.info = w.call(
+        w.info = w.call_with_progress(
             &json!({"op":"load","path":p,"task":task,"device":device}),
             |_| true,
+            on_progress,
         )?;
         Ok(w)
     }
@@ -84,7 +111,18 @@ impl Session {
             cmd.creation_flags(0x08000000);
         }
         let mut child = cmd
-            .args(["-I", "-u", "-X", "utf8", "-c", include_str!("worker.py")])
+            .args([
+                "-I",
+                "-u",
+                "-X",
+                "utf8",
+                "-c",
+                concat!(
+                    include_str!("gemma3720.py"),
+                    "\n",
+                    include_str!("worker.py")
+                ),
+            ])
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::inherit())
@@ -114,7 +152,15 @@ impl Session {
         input.flush()?;
         Ok(())
     }
-    fn call(&mut self, v: &Value, mut callback: impl FnMut(&str) -> bool) -> Result<Value> {
+    fn call(&mut self, v: &Value, callback: impl FnMut(&str) -> bool) -> Result<Value> {
+        self.call_with_progress(v, callback, |_| {})
+    }
+    fn call_with_progress(
+        &mut self,
+        v: &Value,
+        mut callback: impl FnMut(&str) -> bool,
+        mut on_progress: impl FnMut(LoadProgress),
+    ) -> Result<Value> {
         self.send(v)?;
         let mut line = String::new();
         loop {
@@ -128,6 +174,15 @@ impl Session {
             let r: Value = serde_json::from_str(raw)?;
             if let Some(e) = r["error"].as_str() {
                 bail!("{e}")
+            }
+            if let Some(update) = r.get("load_progress") {
+                let progress: LoadProgress = serde_json::from_value(update.clone())?;
+                ensure!(
+                    progress.total > 0 && progress.completed <= progress.total,
+                    "Invalid load progress"
+                );
+                on_progress(progress);
+                continue;
             }
             if let Some(c) = r["chunk"].as_str() {
                 let more = callback(c);

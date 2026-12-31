@@ -504,6 +504,42 @@ fn display_name(repo: &str, choice: &str) -> String {
         .unwrap_or_else(|| repo.rsplit('/').next().unwrap_or(repo));
     chat_header::title_for(raw)
 }
+fn phase_label(s: &manager::Status) -> String {
+    if let ("Loading", Some(progress)) = (s.phase, &s.loading) {
+        format!("Loading {}%", progress.percent())
+    } else {
+        s.phase.to_owned()
+    }
+}
+
+fn loading_row(ui: &mut Ui, s: &manager::Status) {
+    ui.ctx().request_repaint_after(Duration::from_millis(100));
+    if let Some(progress) = &s.loading {
+        let fraction = f32::from(progress.percent()) / 100.;
+        let bar = eg::ProgressBar::new(fraction)
+            .desired_width(132.)
+            .desired_height(6.)
+            .fill(if ui.visuals().dark_mode { MINT } else { ACC });
+        let detail = if progress.bytes {
+            format!(
+                "{} / {} of projection weights",
+                gb(progress.completed),
+                gb(progress.total)
+            )
+        } else {
+            format!(
+                "{} of {} setup steps complete",
+                progress.completed, progress.total
+            )
+        };
+        ui.add(bar).on_hover_text(detail);
+        label(ui, &progress.stage);
+    } else {
+        ui.spinner();
+        label(ui, "Starting runtime");
+    }
+}
+
 fn execution(preferred: &str, actual: &str) -> String {
     if actual.is_empty() {
         format!("Preferred {preferred} · Runtime pending")
@@ -554,6 +590,31 @@ fn short(v: &str) -> String {
 #[cfg(test)]
 mod workspace_tests {
     use super::*;
+    #[test]
+    fn loading_percent_is_per_model_and_stops_before_ready() {
+        let mut status = manager::Status {
+            phase: "Loading",
+            loading: Some(nexus_npu::LoadProgress {
+                stage: "Preparing weights".into(),
+                completed: 2_520_000_000,
+                total: 6_000_000_000,
+                bytes: true,
+            }),
+            ..Default::default()
+        };
+        assert_eq!(phase_label(&status), "Loading 42%");
+        let mut other = status.clone();
+        other.loading.as_mut().unwrap().completed = 0;
+        assert_eq!(phase_label(&other), "Loading 0%");
+        assert_eq!(phase_label(&status), "Loading 42%");
+        status.loading.as_mut().unwrap().completed = 6_000_000_000;
+        assert_eq!(phase_label(&status), "Loading 99%");
+        status.phase = "Ready";
+        assert_eq!(phase_label(&status), "Ready");
+        status.phase = "Failed";
+        assert_eq!(phase_label(&status), "Failed");
+    }
+
     #[test]
     fn switch_restores_drafts_and_turns() {
         let mut saved = History::default();
@@ -1035,11 +1096,15 @@ impl App {
                                     .truncate(),
                             )
                             .on_hover_text(&v.id);
-                            let device = execution(
-                                &v.backend,
-                                if s.phase == "Unloaded" { "" } else { &s.actual },
-                            );
-                            label(ui, format!("{}   ·   {}", s.phase, device));
+                            let device = if s.phase == "Loading" {
+                                format!("Preferred {}", v.backend)
+                            } else {
+                                execution(
+                                    &v.backend,
+                                    if s.phase == "Unloaded" { "" } else { &s.actual },
+                                )
+                            };
+                            label(ui, format!("{}   ·   {}", phase_label(&s), device));
                         },
                     );
                     right(ui, |ui| {
@@ -1122,7 +1187,11 @@ impl App {
                 };
                 ui.push_id(&v.id, |ui| {
                     ui.horizontal_wrapped(|ui| {
-                        label(ui, format!("{:?}   ·   {speed}{:.0} ms", v.task, s.latency));
+                        if s.phase == "Loading" {
+                            loading_row(ui, &s);
+                        } else {
+                            label(ui, format!("{:?}   ·   {speed}{:.0} ms", v.task, s.latency));
+                        }
                         ui.menu_button("Details", |ui| {
                             label(ui, format!("{q} queued   ·   {} requests", s.calls));
                             label(ui, &idle);
@@ -2059,8 +2128,11 @@ impl App {
             .iter()
             .find(|m| m.spec.id == self.selection)
             .unwrap_or(first);
-        let vision = capabilities::vision(&active.spec);
-        let thinking = capabilities::thinking(&active.spec);
+        let vision = active.vision();
+        let thinking = active.thinking();
+        if active.direct_text_only() {
+            label(ui, "Text only  ·  NPU projections and CPU attention  ·  1,024 tokens  ·  Replies may take several minutes");
+        }
         let mut resume = false;
         panel(ui, |ui| {
             let preview_height = if vision && self.conversation.attachment.is_some() {
@@ -2186,10 +2258,10 @@ impl App {
                 .ok()
                 .filter(|s| matches!(s.spec.lock().unwrap().task, Task::Chat | Task::Vlm))
             {
-                let loading = slot.status.lock().unwrap().phase == "Loading";
-                if loading {
+                let status = slot.status.lock().unwrap().clone();
+                if status.phase == "Loading" {
                     ui.spinner();
-                    label(ui, "Loading model…");
+                    label(ui, phase_label(&status));
                 } else if primary(ui, "Load model to continue") {
                     self.manage(slot, true);
                 }

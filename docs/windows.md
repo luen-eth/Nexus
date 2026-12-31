@@ -1,6 +1,6 @@
 # Nexus for Windows
 
-[Download the Windows x64 beta](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.15) · [Hardware results](windows-validation.md) · [Rust NPU library](https://github.com/luen-eth/nexus-npu)
+[Download the Windows x64 beta](https://github.com/luen-eth/Nexus/releases/tag/v0.3.0-beta.16) · [Hardware results](windows-validation.md) · [Rust NPU library](https://github.com/luen-eth/nexus-npu)
 
 ![Nexus beta.14 dashboard with example NPU and CUDA activity](assets/windows-dashboard.png)
 
@@ -35,6 +35,8 @@ The Windows installation contains the Rust engine, egui UI and server, plus a pr
 | CUDA | Use the native NVIDIA path for supported GGUF language models. |
 
 Click CPU, GPU, NPU, RAM, VRAM or Shared to inspect the last minute. Windows performance counters supply the busiest engine, largest dedicated adapter allocation and shared memory associated with the neural engine. The Nexus process figure excludes worker processes. Missing counters are unavailable. Shared memory is part of system RAM. The OpenVINO allocation sample in metrics is device telemetry and must not be summed across models.
+
+During loading, the local library and dashboard show progress for OpenVINO models. For Gemma 4 12B on Intel NPU 3720, the percentage tracks the packed projection bytes converted in memory. Other OpenVINO pipelines report completed setup steps and can remain at 50% while compiling. Hover over the bar for the measurement. The bar disappears when loading finishes. Administrators can read `load_percent` and `load_stage` from `GET /v1/models` during loading.
 
 Model rows show the selected backend, execution device or pipeline target, last latency, throughput, queued requests and countdown. The verification label requires an actual result plus OpenVINO graph execution device information. For GenAI, a pipeline target does not identify the device for every operator. Registrations and weights persist across launches. Loaded model sessions end when Nexus closes. Desktop chats persist in `%LOCALAPPDATA%\Nexus\chats` (or `chats` under `NEXUS_HOME`). The Chat tab reopens the selected conversation after a restart or upgrade. The sidebar lists previous conversations even if their model is unloaded. New chat starts a separate thread. Sent images leave a small local preview in the conversation file. Nexus omits the original attachment, its path and unsent drafts. For NPU chat, older turns may be omitted from a request to fit the model's input limit. This leaves the saved conversation intact. Each slot accepts up to 16 outstanding requests. NPU inference is serialized. Reload builds a replacement before releasing the previous session and can temporarily require extra memory.
 
@@ -146,7 +148,7 @@ The installer expects an unmodified Cargo executable and a runtime ZIP including
 To exercise the installer on a clean disposable Windows account, run the following command with a trusted local build. This installs twice into an isolated path, checks the registered model, probes devices, uninstalls and verifies user data retention.
 
 ```powershell
-py -3.12 packaging/windows/check_setup.py dist/Nexus-0.3.0-beta.15-Windows-x64-WebSetup.exe C:\fixtures\SmolLM2.gguf
+py -3.12 packaging/windows/check_setup.py dist/Nexus-0.3.0-beta.16-Windows-x64-WebSetup.exe C:\fixtures\SmolLM2.gguf
 ```
 
 ## Voice chat
@@ -156,6 +158,6 @@ Close Nexus and any Nexus MCP processes before upgrading. In Audio, choose Voice
 Allow desktop apps to use the microphone in Windows privacy settings. Select Start microphone, speak and choose Stop and send. Recording sends automatically after 60 seconds. Cancel or leave Audio to discard a recording. Select Text reply only to mute spoken replies.
 
 
-Gemma 4 12B is available under **Models → NPU → Chat** as an experimental [OpenVINO INT4 package](https://huggingface.co/OpenVINO/gemma-4-12B-it-int4-ov). The download is about 8 GB. Runtime memory use can be higher. NPU inference for this export has not been verified on hardware. The GPU catalog lists the separate GGUF version.
+Gemma 4 12B is available under **Models → NPU → Chat** as an experimental [OpenVINO INT4 package](https://huggingface.co/OpenVINO/gemma-4-12B-it-int4-ov). The download is about 8 GB. Runtime memory use can be higher. On Intel 3720, Nexus converts the grouped INT4 projections to per-channel INT8 in RAM. The NPU runs the linear projections and output head. The CPU handles attention, normalization and sampling. This compatibility mode supports direct text replies with a 1,024-token limit including the reply. Allow about 20 GB of free RAM during loading. The original download is unchanged. The GPU catalog lists the separate GGUF version.
 
 Gemma 4 E2B is under **Models → NPU → Chat**. Use the OpenVINO INT4 channel-wise export. Choose Chat when importing for text or voice replies. NPU compatibility mode uses a consistent graph configuration for prompt processing and decoding. Test with `python packaging/windows/verify_gemma.py <exe> <model-directory>` on an Intel NPU. To use the same weights on CPU, import the folder again with a different ID and choose CPU. Check the reply device after changing models.
